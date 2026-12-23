@@ -1,0 +1,46 @@
+# Python 虚拟环境与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# 本地运行日志与浏览器 Profile
+logs/
+*.log
+
+# 大体积离线 AI 模型（首次启动自动下载或本地缓存）
+models/*.task
+models/*.onnx
+models/*.tflite
+
+# 本地测试截图与真实用户原图（隐私与体积保护）
+tests/real_*.jpg
+tests/real_*.png
+tests/ui_*.png
+*.ARW
+*.arw
+*.CR2
+*.cr2
+*.CR3
+*.cr3
+*.NEF
+*.nef
+*.DNG
+*.dng
+*.RAF
+*.raf
+*.tif
+*.tiff
+*.xmp
+
+# 系统与编辑器临时文件
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

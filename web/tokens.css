@@ -1,0 +1,51 @@
+/* 设计令牌：全站唯一允许出现 # 色值的文件 */
+:root {
+  --bg: #0B0C0E;
+  --surface: #15171B;
+  --surface-2: #1E2126;
+  --line: #2A2E35;
+  --text: #E8EAED;
+  --text-dim: #8A9099;
+  --text-on-accent: #111214;
+
+  --accent: #F5B400;
+  --accent-soft: rgba(245, 180, 0, 0.14);
+
+  --ok: #3DDC84;
+  --ok-soft: rgba(61, 220, 132, 0.12);
+  --warn: #FFB020;
+  --warn-soft: rgba(255, 176, 32, 0.12);
+  --bad: #FF4D4F;
+  --bad-soft: rgba(255, 77, 79, 0.11);
+  --info: #4DA3FF;
+  --info-soft: rgba(77, 163, 255, 0.12);
+
+  /* 采样区固定配色（与后端叠加校验图一致） */
+  --roi-bg: #00C8FF;
+  --roi-key: #3DDC84;
+  --roi-shadow: #FF8A3D;
+  --roi-rim: #FF4DFF;
+
+  /* 字体（全离线系统栈 + 等宽数字） */
+  --font-sans: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Roboto Mono", "Cascadia Mono", Consolas, monospace;
+
+  /* 间距 / 圆角 / 高度 */
+  --radius: 6px;
+  --tap-h: 48px;
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* 遮罩 */
+  --backdrop: rgba(5, 6, 8, 0.72);
+  --red-filter: sepia(100%) hue-rotate(-52deg) saturate(260%) brightness(0.62);
+}
+
+/* 可选：暗馆红光夜视模式 */
+html.night-vision body {
+  filter: var(--red-filter);
+}

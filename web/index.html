@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>FlashAssistant v1.0.0</title>
+  <link rel="icon" href="favicon.ico" type="image/x-icon">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="layout.css">
+  <link rel="stylesheet" href="components.css">
+</head>
+<body>
+  <!-- 顶栏 -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="preset-pill">
+        <span class="preset-pill-label">预设</span>
+        <select id="preset-select" class="preset-select" aria-label="选择调光预设"></select>
+        <span id="dirty-dot" class="dirty-dot hidden" title="有未保存更改"></span>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="camera-badge" class="camera-badge mono">Sony A7C</span>
+      <button id="btn-settings" class="icon-btn" type="button" aria-label="预设管理"></button>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <!-- 状态 A：导入 -->
+    <section id="view-import" class="view-section">
+      <div class="import-wrap">
+        <div class="brand-head">
+          <div class="brand-title"><span id="app-name">FlashAssistant</span> <span id="app-version" class="mono" style="font-size:13px;color:var(--accent);font-weight:600"></span></div>
+          <div class="brand-sub">漫展无 HSS 离机闪调光助手 · 原地两连拍确定性解耦</div>
+        </div>
+
+        <div id="stage-notice-bar" class="alert-bar level-warn">
+          <span id="stage-label" class="alert-title">早期原型 · 暂不可用</span>
+          <span id="stage-notice-text">当前版本为早期开发原型，尚未完成漫展实拍双连拍闭环验证，暂不可用于正式拍摄实战。</span>
+        </div>
+
+        <input id="file-input" class="sr-only" type="file" multiple accept=".arw,.cr2,.cr3,.nef,.dng,.raf,.rw2,.jpg,.jpeg,.png,.webp">
+        <div id="dropzone" class="dropzone" role="button" tabindex="0">
+          <span id="drop-icon"></span>
+          <div class="dropzone-title">选择同机位两连拍</div>
+          <div class="dropzone-desc">关闪 1 张 + 开闪 1 张 · 支持 .ARW / .CR2 / .DNG / .JPG</div>
+          <div class="dropzone-desc">只选 1 张则进入单图诊断模式</div>
+        </div>
+
+        <div id="pair-preview" class="pair-preview hidden">
+          <div class="pair-card">
+            <div class="pair-tag">环境图（待自动校验）</div>
+            <div id="pair-name-1" class="pair-name mono"></div>
+            <div id="pair-size-1" class="pair-size mono"></div>
+          </div>
+          <button id="btn-swap" class="swap-btn" type="button" title="互换环境图与全灯图" aria-label="互换两图顺序"></button>
+          <div class="pair-card">
+            <div class="pair-tag">全灯图（待自动校验）</div>
+            <div id="pair-name-2" class="pair-name mono"></div>
+            <div id="pair-size-2" class="pair-size mono"></div>
+          </div>
+        </div>
+
+        <div class="hint-line">
+          拍摄规范：相机 M 档、参数不变、原地连拍 2 张（自动按亮度识别顺序）；若使用 JPG 请先关闭机内 DRO / 自动 HDR。
+        </div>
+
+        <div class="disclosure">
+          <button id="sandbox-toggle" class="disclosure-head" type="button">
+            <span>物理沙盒体验（无实拍图也能试）</span>
+            <span id="sandbox-chevron"></span>
+          </button>
+          <div id="sandbox-body" class="disclosure-body hidden">
+            <div id="sandbox-list" class="sandbox-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 状态 B：分析中 -->
+    <section id="view-analyzing" class="view-section hidden">
+      <div class="analyzing-wrap">
+        <div class="brand-title">正在离线测光求解</div>
+        <div id="step-list" class="step-list"></div>
+      </div>
+    </section>
+
+    <!-- 状态 C：结果 -->
+    <section id="view-result" class="view-section hidden">
+      <div class="result-grid">
+        <!-- 左栏（桌面）：采样校验图 -->
+        <div class="result-left">
+          <div id="overlay-section" class="overlay-card hidden">
+            <img id="overlay-img" class="overlay-img" alt="四区域采样校验图">
+            <div class="overlay-foot">
+              <button id="overlay-toggle-zoom" class="link-btn" type="button">放大看面部</button>
+              <button id="btn-manual-roi" class="link-btn" type="button">采样不对？手动微调</button>
+            </div>
+          </div>
+          <div id="exif-strip" class="exif-strip mono hidden"></div>
+        </div>
+
+        <!-- 右栏（桌面）/ 主列（移动）：状态灯 + 执行清单 + 仪表盘 -->
+        <div class="result-right">
+          <div id="status-banner" class="status-banner">
+            <span id="status-icon"></span>
+            <div>
+              <div id="status-title" class="status-title"></div>
+              <div id="status-sub" class="status-sub"></div>
+            </div>
+          </div>
+
+          <div id="warnings-stack" class="warnings-stack"></div>
+
+          <div id="meter-section">
+            <div class="section-label"><span>当前实测</span></div>
+            <div id="meter-grid" class="meter-grid"></div>
+            <div class="ratio-card">
+              <div class="ratio-head">
+                <span>脸部光比</span>
+                <span><b id="ratio-now" class="mono">0.0</b> <span style="color:var(--text-dim)">/ 目标</span> <b id="ratio-target" class="mono">1.4 EV</b></span>
+              </div>
+              <div class="ratio-ruler">
+                <div id="ratio-band" class="ratio-band"></div>
+                <div id="mk-shadow" class="ratio-marker is-shadow"></div>
+                <div id="mk-key" class="ratio-marker is-key"></div>
+              </div>
+              <div class="ratio-ticks mono">
+                <span>-3</span><span>-2</span><span>-1</span><span>0</span><span>+1</span><span>+2</span><span>+3</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="actions-section">
+            <div class="section-label">
+              <span>执行清单</span>
+              <span>点击卡片可勾选</span>
+            </div>
+            <div id="actions-list" class="actions-list"></div>
+          </div>
+
+          <div id="expect-section">
+            <div class="section-label">
+              <span>调完后预计</span>
+              <span id="expect-status"></span>
+            </div>
+            <div id="expect-grid" class="expect-grid"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 底部固定操作栏：导入 -->
+  <div id="bar-import" class="bottom-bar">
+    <div class="bottom-bar-inner">
+      <button id="btn-start" class="btn btn-primary" type="button" disabled>开始测光</button>
+    </div>
+  </div>
+
+  <!-- 底部固定操作栏：结果 -->
+  <div id="bar-result" class="bottom-bar hidden">
+    <div class="bottom-bar-inner">
+      <button id="btn-remeter" class="btn" type="button">重新测光</button>
+      <button id="btn-verify" class="btn btn-primary" type="button">再拍一组验收</button>
+    </div>
+  </div>
+
+  <!-- 预设管理抽屉 -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden">
+    <div class="drawer-panel" role="dialog" aria-modal="true" aria-label="预设管理">
+      <div class="drawer-head">
+        <span class="drawer-title">预设管理</span>
+        <button id="drawer-close" class="icon-btn" type="button" aria-label="关闭"></button>
+      </div>
+      <div class="drawer-body">
+        <div class="field-card">
+          <div class="field-row">
+            <b id="drawer-preset-name"></b>
+            <span id="drawer-dirty" style="font-size:12px;color:var(--text-dim)"></span>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <button id="btn-preset-import" class="btn btn-sm" type="button">导入 JSON</button>
+            <button id="btn-preset-export" class="btn btn-sm" type="button">导出 JSON</button>
+            <button id="btn-preset-reset" class="btn btn-sm btn-danger" type="button">恢复出厂</button>
+            <input id="import-json-input" class="sr-only" type="file" accept=".json">
+          </div>
+        </div>
+
+        <div id="drawer-form"></div>
+
+        <div class="field-card">
+          <label class="toggle-row">
+            <span>暗馆红光夜视模式</span>
+            <input id="night-vision-toggle" type="checkbox">
+          </label>
+        </div>
+
+        <div class="field-card" style="font-size:12px;color:var(--text-dim);line-height:1.6">
+          <div><b id="drawer-app-version" class="mono" style="color:var(--text)">FlashAssistant</b> · <span id="drawer-stage-label" style="color:var(--warn)">早期原型 · 暂不可用</span></div>
+          <div>局域网手机访问：<span id="drawer-lan-url" class="mono" style="color:var(--accent)">—</span></div>
+        </div>
+      </div>
+      <div class="drawer-foot">
+        <button id="btn-preset-saveas" class="btn" type="button">另存为</button>
+        <button id="btn-preset-save" class="btn btn-primary" type="button">覆盖保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="icons.js"></script>
+  <script src="preset-editor.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

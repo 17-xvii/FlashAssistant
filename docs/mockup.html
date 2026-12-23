@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>结果页预览 Mockup</title>
+<style>
+:root{--bg:#0B0C0E;--surface:#15171B;--surface-2:#1E2126;--line:#2A2E35;--text:#E8EAED;--dim:#8A9099;--accent:#F5B400;--ok:#3DDC84;--warn:#FFB020;--bad:#FF4D4F;--info:#4DA3FF;
+--mono:"JetBrains Mono","Roboto Mono",Consolas,monospace;}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#050506;font-family:"PingFang SC","MiSans","Microsoft YaHei",sans-serif;color:var(--text);display:flex;gap:40px;justify-content:center;padding:32px}
+.phone{width:390px;background:var(--bg);border:1px solid var(--line);border-radius:6px;overflow:hidden;position:relative;padding-bottom:84px}
+.top{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);font-size:14px}
+.preset{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:13px}
+.preset b{color:var(--accent);font-weight:600}
+.dim{color:var(--dim)}
+.status{margin:12px 16px;padding:14px;border-radius:6px;background:rgba(255,176,32,.12);border-left:4px solid var(--warn);display:flex;gap:12px;align-items:center}
+.status .t{font-size:18px;font-weight:600}
+.status .s{font-size:13px;color:var(--dim);margin-top:2px}
+.alert{margin:0 16px 8px;padding:10px 12px;border-radius:6px;background:rgba(255,77,79,.10);border-left:4px solid var(--bad);font-size:13px;line-height:1.5}
+.alert b{color:var(--bad)}
+.sec{margin:16px 16px 8px;font-size:12px;color:var(--dim);letter-spacing:.08em}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 16px}
+.cell{background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+.cell .l{font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px}
+.dot{width:8px;height:8px;border-radius:2px;display:inline-block}
+.cell .v{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:34px;font-weight:600;margin:4px 0 2px}
+.cell .d{font-size:12px;font-family:var(--mono)}
+.ratio{margin:8px 16px 0;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:12px}
+.ratio .h{display:flex;justify-content:space-between;font-size:13px}
+.ratio .h b{font-family:var(--mono)}
+.ruler{position:relative;height:30px;margin-top:10px;border-bottom:1px solid var(--line)}
+.band{position:absolute;top:6px;height:16px;background:rgba(61,220,132,.18);border:1px dashed var(--ok);border-radius:3px}
+.mk{position:absolute;top:2px;width:3px;height:24px;border-radius:2px}
+.ticks{display:flex;justify-content:space-between;font-size:10px;color:var(--dim);font-family:var(--mono);margin-top:4px}
+.card{margin:0 16px 8px;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:12px;display:flex;align-items:center;gap:12px}
+.num{width:30px;height:30px;border-radius:50%;background:var(--surface-2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-weight:700;flex:none}
+.card .who{font-size:13px;color:var(--dim)}
+.card .big{font-family:var(--mono);font-size:28px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.15}
+.card .sub{font-size:12px;color:var(--dim);font-family:var(--mono)}
+.tag{margin-left:auto;font-size:12px;padding:4px 8px;border-radius:4px;font-weight:600;flex:none}
+.t-bad{color:var(--bad);background:rgba(255,77,79,.12)}.t-warn{color:var(--warn);background:rgba(255,176,32,.12)}
+.t-info{color:var(--info);background:rgba(77,163,255,.12)}.t-ok{color:var(--ok);background:rgba(61,220,132,.12)}
+.card.keep{opacity:.55;padding:8px 12px}.card.keep .big{font-size:16px}
+.expect{margin:0 16px;background:var(--surface);border:1px solid var(--line);border-radius:6px;display:grid;grid-template-columns:repeat(4,1fr);text-align:center;padding:10px 0}
+.expect div{font-size:11px;color:var(--dim)}.expect b{display:block;font-family:var(--mono);font-size:16px;color:var(--ok);margin-top:2px}
+.bar{position:absolute;bottom:0;left:0;right:0;display:flex;gap:8px;padding:12px 16px;background:var(--bg);border-top:1px solid var(--line)}
+.btn{flex:1;height:48px;border-radius:6px;border:1px solid var(--line);background:var(--surface-2);color:var(--text);font-size:15px;display:flex;align-items:center;justify-content:center}
+.btn.p{background:var(--accent);color:#111;border:none;font-weight:700}
+/* 预设抽屉 */
+.drawer .row{margin:0 16px 10px;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+.drawer .row .h{display:flex;justify-content:space-between;font-size:13px}
+.drawer .row .h b{font-family:var(--mono);color:var(--accent)}
+.slider{height:4px;background:var(--surface-2);border-radius:2px;margin-top:10px;position:relative}
+.slider i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:2px}
+.slider s{position:absolute;top:-6px;width:16px;height:16px;border-radius:50%;background:var(--text);border:2px solid var(--accent)}
+.seg{display:flex;margin:8px 0 0;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg span{flex:1;text-align:center;font-size:12px;padding:8px 0;color:var(--dim)}
+.seg span.on{background:var(--surface-2);color:var(--accent);font-weight:600}
+.cap{font-size:12px;color:var(--dim);text-align:center;margin-top:10px}
+</style>
+</head>
+<body>
+<!-- 手机 1：结果页 -->
+<div>
+<div class="phone">
+  <div class="top"><span class="preset">预设 <b>vision_log_input_v1</b> ▾</span><span class="dim">Sony A7C &nbsp;⚙</span></div>
+  <div class="status">
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#FFB020" stroke-width="1.8"><path d="M12 3 2 21h20L12 3z"/><path d="M12 10v5M12 18h.01"/></svg>
+    <div><div class="t">需调整 3 项</div><div class="s">按顺序拧完，预计 1 次到位</div></div>
+  </div>
+  <div class="alert"><b>画质红线</b>　背景已拉满 ISO 400 + 1/100s，仍偏暗 0.4 EV。建议换到更亮的展台前，或接受背景稍暗。</div>
+
+  <div class="sec">当前实测</div>
+  <div class="grid">
+    <div class="cell"><div class="l"><span class="dot" style="background:#00C8FF"></span>背景</div><div class="v">-3.5</div><div class="d" style="color:var(--bad)">目标 -0.8 · 偏差 -2.7</div></div>
+    <div class="cell"><div class="l"><span class="dot" style="background:#FF8A3D"></span>暗颊</div><div class="v">-2.2</div><div class="d" style="color:var(--bad)">目标 0.0 · 偏差 -2.2</div></div>
+    <div class="cell"><div class="l"><span class="dot" style="background:#3DDC84"></span>亮颊</div><div class="v">-1.6</div><div class="d" style="color:var(--bad)">目标 +1.4 · 偏差 -3.0</div></div>
+    <div class="cell"><div class="l"><span class="dot" style="background:#FF4DFF"></span>轮廓</div><div class="v">+0.6</div><div class="d" style="color:var(--warn)">提亮比 目标 +1.1</div></div>
+  </div>
+  <div class="ratio">
+    <div class="h"><span>脸部光比</span><span><b style="color:var(--warn)">0.6</b> <span class="dim">/ 目标</span> <b>1.4 EV</b></span></div>
+    <div class="ruler">
+      <div class="band" style="left:50%;width:23.3%"></div>
+      <div class="mk" style="left:13.3%;background:#FF8A3D"></div>
+      <div class="mk" style="left:23.3%;background:#3DDC84"></div>
+    </div>
+    <div class="ticks"><span>-3</span><span>-2</span><span>-1</span><span>0</span><span>+1</span><span>+2</span><span>+3</span></div>
+  </div>
+
+  <div class="sec">执行清单</div>
+  <div class="card"><div class="num">1</div><div><div class="who">机身</div><div class="big">ISO 100→400</div><div class="sub">快门 1/160 → 1/100</div></div><span class="tag t-bad">紧急</span></div>
+  <div class="card"><div class="num">2</div><div><div class="who">主光（左侧）</div><div class="big" style="color:var(--bad)">+1.0 档</div><div class="sub">1/16 → 1/8</div></div><span class="tag t-bad">紧急</span></div>
+  <div class="card"><div class="num">3</div><div><div class="who">轮廓光</div><div class="big" style="color:var(--warn)">+0.4 档</div><div class="sub">1/32 → 1/32 +0.4</div></div><span class="tag t-warn">建议</span></div>
+  <div class="card keep"><div class="num">4</div><div><div class="who">填充光</div><div class="big">保持不变</div></div><span class="tag t-ok">达标</span></div>
+
+  <div class="sec">调完后预计</div>
+  <div class="expect"><div>背景<b>-1.2</b></div><div>暗颊<b>0.0</b></div><div>亮颊<b>+1.4</b></div><div>光比<b>1.4</b></div></div>
+
+  <div class="bar"><div class="btn">重新测光</div><div class="btn p">再拍一组验收</div></div>
+</div>
+<div class="cap">结果页（手机竖屏）</div>
+</div>
+
+<!-- 手机 2：预设抽屉 -->
+<div>
+<div class="phone drawer">
+  <div class="top"><span style="font-weight:600">预设管理</span><span class="dim">✕</span></div>
+  <div class="sec">当前预设</div>
+  <div class="row"><div class="h"><span>vision_log_input_v1 <span style="color:var(--accent)">•</span></span><span class="dim">未保存</span></div></div>
+  <div class="sec">目标 EV</div>
+  <div class="row"><div class="h"><span>背景</span><b>-0.8</b></div><div class="slider"><i style="width:36%"></i><s style="left:34%"></s></div></div>
+  <div class="row"><div class="h"><span>暗颊</span><b>0.0</b></div><div class="slider"><i style="width:50%"></i><s style="left:48%"></s></div></div>
+  <div class="row"><div class="h"><span>亮颊</span><b>+1.4</b></div><div class="slider"><i style="width:73%"></i><s style="left:71%"></s></div></div>
+  <div class="sec">轮廓光模式</div>
+  <div class="row"><div class="seg"><span>绝对亮度</span><span class="on">同区提亮比</span></div>
+    <div class="h" style="margin-top:10px"><span>提亮比目标</span><b>+1.1</b></div></div>
+  <div class="sec">机身红线</div>
+  <div class="row"><div class="h"><span>ISO 上限</span><b>400</b></div><div class="h" style="margin-top:8px"><span>最慢快门</span><b>1/100</b></div><div class="h" style="margin-top:8px"><span>光圈</span><b>锁定当前</b></div></div>
+  <div class="bar"><div class="btn">导入 / 导出</div><div class="btn">另存为</div><div class="btn p">覆盖保存</div></div>
+</div>
+<div class="cap">预设抽屉（表单由 JSON 自动生成）</div>
+</div>
+</body>
+</html>

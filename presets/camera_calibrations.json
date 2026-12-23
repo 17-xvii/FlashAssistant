@@ -1,0 +1,22 @@
+{
+  "Sony ILCE-7C": {
+    "anchor_cwl": 0.1742,
+    "headroom_ev": 2.52,
+    "source": "DSC03484.ARW (cwl=15360, bl=512)"
+  },
+  "ILCE-7C": {
+    "anchor_cwl": 0.1742,
+    "headroom_ev": 2.52,
+    "source": "DSC03484.ARW (alias)"
+  },
+  "Canon EOS 5D Mark IV": {
+    "anchor_cwl": 0.1334,
+    "headroom_ev": 2.91,
+    "source": "DP2A2684第四节RAW.CR2 (ISO 160, cwl=10838, bl=512)"
+  },
+  "default": {
+    "anchor_cwl": 0.16,
+    "headroom_ev": 2.64,
+    "source": "Fallback nominal 18% middle gray anchor"
+  }
+}
