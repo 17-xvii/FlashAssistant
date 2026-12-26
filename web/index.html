@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>FlashAssistant v1.0.0</title>
+  <title>FlashAssistant v1.1.0</title>
   <link rel="icon" href="favicon.ico" type="image/x-icon">
   <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="layout.css">
@@ -31,12 +31,40 @@
       <div class="import-wrap">
         <div class="brand-head">
           <div class="brand-title"><span id="app-name">FlashAssistant</span> <span id="app-version" class="mono" style="font-size:13px;color:var(--accent);font-weight:600"></span></div>
-          <div class="brand-sub">漫展无 HSS 离机闪调光助手 · 原地两连拍确定性解耦</div>
+          <div class="brand-sub">前期拍摄调光引导 · 纯离线确定性解耦</div>
         </div>
 
         <div id="stage-notice-bar" class="alert-bar level-warn">
-          <span id="stage-label" class="alert-title">早期原型 · 暂不可用</span>
-          <span id="stage-notice-text">当前版本为早期开发原型，尚未完成漫展实拍双连拍闭环验证，暂不可用于正式拍摄实战。</span>
+          <span id="stage-label" class="alert-title">v1.1.0 原型 · 预设待实拍定型</span>
+          <span id="stage-notice-text">当前仅负责前期拍摄引导与调光，预设可在右上角随时修改。</span>
+        </div>
+
+        <!-- 前期拍摄 4 步引导（可折叠，状态自动记忆） -->
+        <div class="disclosure">
+          <button id="guide-toggle" class="disclosure-head" type="button">
+            <span>前期拍摄 4 步引导</span>
+            <span id="guide-chevron"></span>
+          </button>
+          <div id="guide-body" class="disclosure-body">
+            <div class="guide-steps">
+              <div class="guide-step">
+                <span class="guide-num mono">1</span>
+                <div>关引闪器拍 1 张纯环境基准<div class="guide-sub">相机 M 档、原地站定、参数全程不动</div></div>
+              </div>
+              <div class="guide-step">
+                <span class="guide-num mono">2</span>
+                <div>打开引闪器原地再拍 1 张全灯<div class="guide-sub">若用 JPG 请先关闭机内 DRO / 自动 HDR</div></div>
+              </div>
+              <div class="guide-step">
+                <span class="guide-num mono">3</span>
+                <div>选入这两张原图，按 ①②③④ 步拧拨轮<div class="guide-sub">安卓手机建议用 Type-C OTG 读卡器直选 .ARW</div></div>
+              </div>
+              <div class="guide-step">
+                <span class="guide-num mono">4</span>
+                <div>调完点击「再拍一组验收」看收敛对比<div class="guide-sub">确认进入绿区后即可正式开拍；后期修图交由像素蛋糕模块</div></div>
+              </div>
+            </div>
+          </div>
         </div>
 
         <input id="file-input" class="sr-only" type="file" multiple accept=".arw,.cr2,.cr3,.nef,.dng,.raf,.rw2,.jpg,.jpeg,.png,.webp">
@@ -50,19 +78,19 @@
         <div id="pair-preview" class="pair-preview hidden">
           <div class="pair-card">
             <div class="pair-tag">环境图（待自动校验）</div>
+            <img id="pair-thumb-1" class="pair-thumb hidden" alt="环境图缩略图">
+            <div id="pair-empty-1" class="pair-thumb-empty mono">RAW</div>
             <div id="pair-name-1" class="pair-name mono"></div>
             <div id="pair-size-1" class="pair-size mono"></div>
           </div>
           <button id="btn-swap" class="swap-btn" type="button" title="互换环境图与全灯图" aria-label="互换两图顺序"></button>
           <div class="pair-card">
             <div class="pair-tag">全灯图（待自动校验）</div>
+            <img id="pair-thumb-2" class="pair-thumb hidden" alt="全灯图缩略图">
+            <div id="pair-empty-2" class="pair-thumb-empty mono">RAW</div>
             <div id="pair-name-2" class="pair-name mono"></div>
             <div id="pair-size-2" class="pair-size mono"></div>
           </div>
-        </div>
-
-        <div class="hint-line">
-          拍摄规范：相机 M 档、参数不变、原地连拍 2 张（自动按亮度识别顺序）；若使用 JPG 请先关闭机内 DRO / 自动 HDR。
         </div>
 
         <div class="disclosure">
@@ -94,7 +122,7 @@
             <img id="overlay-img" class="overlay-img" alt="四区域采样校验图">
             <div class="overlay-foot">
               <button id="overlay-toggle-zoom" class="link-btn" type="button">放大看面部</button>
-              <button id="btn-manual-roi" class="link-btn" type="button">采样不对？手动微调</button>
+              <button id="btn-manual-roi" class="link-btn" type="button">采样不对？(v2)</button>
             </div>
           </div>
           <div id="exif-strip" class="exif-strip mono hidden"></div>
@@ -111,6 +139,14 @@
           </div>
 
           <div id="warnings-stack" class="warnings-stack"></div>
+
+          <div id="compare-section" class="compare-card hidden">
+            <div class="section-label" style="margin-bottom:0">
+              <span>验收收敛对比</span>
+              <span>上一轮 → 本轮</span>
+            </div>
+            <div id="compare-grid" class="compare-grid"></div>
+          </div>
 
           <div id="meter-section">
             <div class="section-label"><span>当前实测</span></div>
@@ -189,6 +225,21 @@
 
         <div id="drawer-form"></div>
 
+        <!-- 可选：0.0 EV 灰墙/白墙归零标定 -->
+        <div class="disclosure">
+          <button id="cal-toggle" class="disclosure-head" type="button">
+            <span>可选：灰墙 0.0 EV 归零标定</span>
+            <span id="cal-chevron"></span>
+          </button>
+          <div id="cal-body" class="disclosure-body hidden">
+            <div style="font-size:12px;color:var(--text-dim);line-height:1.55;margin-top:10px">
+              类似电子秤“去皮归零”。默认已内置 Sony A7C 标定基准，不校也能正常用。如需校准，对着均匀白墙/灰卡按测光表 0.0 EV 拍 1 张 RAW 选入即可。
+            </div>
+            <input id="cal-file-input" class="sr-only" type="file" accept=".arw,.cr2,.cr3,.nef,.dng,.raf">
+            <button id="btn-calibrate" class="btn btn-sm" style="margin-top:10px;width:100%" type="button">选择 0.0 EV 灰墙 RAW 标定</button>
+          </div>
+        </div>
+
         <div class="field-card">
           <label class="toggle-row">
             <span>暗馆红光夜视模式</span>
@@ -197,8 +248,8 @@
         </div>
 
         <div class="field-card" style="font-size:12px;color:var(--text-dim);line-height:1.6">
-          <div><b id="drawer-app-version" class="mono" style="color:var(--text)">FlashAssistant</b> · <span id="drawer-stage-label" style="color:var(--warn)">早期原型 · 暂不可用</span></div>
-          <div>局域网手机访问：<span id="drawer-lan-url" class="mono" style="color:var(--accent)">—</span></div>
+          <div><b id="drawer-app-version" class="mono" style="color:var(--text)">FlashAssistant</b> · <span id="drawer-stage-label" style="color:var(--warn)"></span></div>
+          <div id="drawer-lan-row">局域网手机访问：<span id="drawer-lan-url" class="mono" style="color:var(--accent)">—</span></div>
         </div>
       </div>
       <div class="drawer-foot">
@@ -211,6 +262,7 @@
   <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="icons.js"></script>
+  <script src="bridge.js"></script>
   <script src="preset-editor.js"></script>
   <script src="app.js"></script>
 </body>

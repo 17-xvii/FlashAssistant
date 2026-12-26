@@ -1,7 +1,7 @@
 """FlashAssistant 版本信息单一真源。"""
 
 APP_NAME = "FlashAssistant"
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 IS_USABLE = False
-STAGE_LABEL = "早期原型 · 暂不可用"
-STAGE_NOTICE = "v1.0.0 为早期开发原型，尚未完成漫展实拍双连拍闭环验证，暂不可用于正式拍摄实战。"
+STAGE_LABEL = "v1.1.0 原型 · 预设待实拍定型"
+STAGE_NOTICE = "当前为前期拍摄引导原型（安卓纯离线 APK + 桌面版），现有预设尚未经漫展实拍检验定型，可在右上角随时调整。"

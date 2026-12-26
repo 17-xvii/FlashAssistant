@@ -233,7 +233,7 @@ async def api_analyze(
         raise HTTPException(status_code=400, detail=f"图像解码失败：{e}")
 
     shot1, shot2 = auto_order_pair(img_a, img_b, swap=swap)
-    meas, overlay_url, zoom_url = extract_pair_measurement(shot1, shot2)
+    meas, overlay_url, zoom_url = extract_pair_measurement(shot1, shot2, rim_side=preset.targets_ev.rim_side)
     res = solve(meas, preset)
 
     mid = f"pair_{uuid.uuid4().hex[:10]}"
@@ -412,7 +412,7 @@ async def api_analyze_single(
         img = decode_bytes(data, file.filename or "single.ARW")
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"图像解码失败：{e}")
-    single_data, overlay_url, zoom_url = extract_single_measurement(img)
+    single_data, overlay_url, zoom_url = extract_single_measurement(img, rim_side=preset.targets_ev.rim_side)
     res = _build_single_response(single_data, preset)
     mid = f"sgl_{uuid.uuid4().hex[:10]}"
     _cache_put(mid, {

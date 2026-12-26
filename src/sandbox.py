@@ -169,19 +169,18 @@ def render_sandbox_preview(scenario_id: str) -> str:
     for y in range(60, h, 80):
         cv2.line(img, (0, y), (w, y), grid_col, 1)
 
-    # 轮廓环带（品红 #FF4DFF -> BGR 255,77,255）
+    # 身体暗面与头（仅右侧单边画品红轮廓弧线，与实际单边轮廓算法一致）
     rim_g = _ev_to_gray(np.log2(max(m["rim_tot"], 1e-6)))
-    cv2.ellipse(img, (320, 440), (165, 290), 0, 0, 360, (rim_g, rim_g, rim_g), -1)
-    cv2.ellipse(img, (320, 440), (165, 290), 0, 0, 360, (255, 77, 255), 3)
-
-    # 身体暗面与头
     body_g = _ev_to_gray(np.log2(max(m["shadow_tot"], 1e-6)))
+    cv2.ellipse(img, (320, 440), (165, 290), 0, 0, 360, (rim_g, rim_g, rim_g), -1)
     cv2.ellipse(img, (320, 560), (130, 190), 0, 0, 360, (max(0, body_g - 20), max(0, body_g - 20), max(0, body_g - 20)), -1)
 
     # 脸：左亮右暗
     key_g = _ev_to_gray(np.log2(max(m["key_tot"], 1e-6)))
     cv2.ellipse(img, (320, 300), (96, 122), 0, 90, 270, (key_g, key_g, key_g), -1)
     cv2.ellipse(img, (320, 300), (96, 122), 0, -90, 90, (body_g, body_g, body_g), -1)
+    # 单边轮廓弧（仅背光右侧头肩缘：-82° ~ 10°）
+    cv2.ellipse(img, (320, 440), (165, 290), 0, -82, 10, (255, 77, 255), 5)
 
     # 叠加 4 区标识（BG #00C8FF, Key #3DDC84, Shadow #FF8A3D, Rim #FF4DFF）
     cv2.rectangle(img, (24, 24), (w - 24, 130), (255, 200, 0), 2)

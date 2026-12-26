@@ -25,6 +25,7 @@
     "face_key_target": 1.4,
     "face_contrast_ratio": 1.4,
     "rim_mode": "relative_lift",
+    "rim_side": "auto_opposite",
     "rim_lift_target_ev": 1.1,
     "rim_ceiling_ev": 1.2,
     "rim_target_abs": 0.5

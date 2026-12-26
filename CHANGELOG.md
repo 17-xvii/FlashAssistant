@@ -2,6 +2,24 @@
 
 > 本项目遵循语义化版本号（`MAJOR.MINOR.PATCH`）。后续每次小修改均同步更新 `src/version.py`、`pyproject.toml` 与本文件并推送到 GitHub。
 
+## [1.1.0] - 2026-12-26
+
+> **阶段说明**：**前期拍摄引导与后期一键校正已明确拆为两个模块**。本版本专注于**前期纯离线安卓 APK（小米澎湃 OS 适配）**与桌面版同步增强；现有内置预设仍待下次漫展实拍进像素蛋糕试修后定型。
+
+### 新增与改进
+- **纯离线安卓原生 APK 工程（`android/`）**：
+  - C++ NDK 编译正统 **LibRaw 0.21.3**（ARM64），16-bit 无裁切线性解码 `.ARW / .CR2 / .DNG`；
+  - Google 官方安卓 **MediaPipe FaceLandmarker**（两段式全图→头肩放大抠双颊）+ **MediaPipe ImageSegmenter**（离线轻量人像分割，提取单边轮廓）；
+  - 1:1 移植 `LightingSolver.kt`、`PresetManager.kt`、`SandboxScenarios.kt` 并附 JUnit 闭环单测；
+  - SAF `ACTION_OPEN_DOCUMENT` 直读 OTG 读卡器 `.ARW`（零多余存储权限），结果页原生屏幕常亮；
+  - GitHub Actions（`.github/workflows/build-android.yml`）云端自动编译并挂载 `FlashAssistant-v1.1.0-arm64.apk`。
+- **前期拍摄 4 步引导流**：导入页内置可折叠 4 步操作引导（关闪环境 → 开闪全灯 → 选图按序拧拨轮 → 验收对比）。
+- **单边轮廓光方向配置 `rim_side`**：预设支持 `auto_opposite`（默认背光侧）/ `left` / `right`，同步修正沙盒示意图为单边弧线。
+- **验收收敛对比条**：点击「再拍一组验收」完成测光后，结果页自动展示「上一轮 vs 本轮」四项 EV 与光比变化。
+- **可选 0.0 EV 灰墙/白墙归零标定**：预设抽屉内置可选入口（默认已内置 Sony A7C 标定，不强制）。
+- **统一前端桥接层 `web/bridge.js`**：桌面 FastAPI 与安卓离线 WebView 100% 共享同一套 `web/` UI 与 `presets/`。
+- **文档更新**：记录“前期/后期双模块划分、后期对标像素蛋糕（PixCake）EV 对齐规划、当前预设待实拍检验定型”。
+
 ## [1.0.0] - 2026-12-23
 
 > **重要提示**：本版本为 **早期原型，暂不可用于正式漫展拍摄实战**，且不发布安装包（待 v2 完善后提供）。

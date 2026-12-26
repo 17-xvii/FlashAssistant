@@ -237,11 +237,11 @@ def test_version_and_server_info():
     client = TestClient(app)
     h = client.get("/api/health").json()
     assert h["app_name"] == APP_NAME == "FlashAssistant"
-    assert h["version"] == __version__ == "1.0.0"
+    assert h["version"] == __version__ == "1.1.0"
     assert h["usable"] is IS_USABLE is False
 
     info = client.get("/api/server-info").json()
     assert info["app_name"] == "FlashAssistant"
-    assert info["version"] == "1.0.0"
+    assert info["version"] == "1.1.0"
     assert info["usable"] is False
     assert "lan_url" in info and info["lan_url"].startswith("http://")

@@ -226,8 +226,13 @@ def _poly_mask(h: int, w: int, poly: np.ndarray) -> np.ndarray:
     return m.astype(bool)
 
 
-def _build_rim_mask(fg_alpha: np.ndarray, face_bbox: tuple[int, int, int, int], shadow_side: str) -> np.ndarray:
-    """构建人物背光侧上半身边缘轮廓环带。"""
+def _build_rim_mask(
+    fg_alpha: np.ndarray,
+    face_bbox: tuple[int, int, int, int],
+    shadow_side: str,
+    rim_side: str = "auto_opposite",
+) -> np.ndarray:
+    """构建人物单边（默认背光侧，也可强制左/右）上半身边缘轮廓环带。"""
     h, w = fg_alpha.shape
     fg_bin = (fg_alpha > 0.5).astype(np.uint8)
     k = max(5, int(round(min(h, w) * 0.012)) | 1)
@@ -235,21 +240,21 @@ def _build_rim_mask(fg_alpha: np.ndarray, face_bbox: tuple[int, int, int, int], 
     eroded = cv2.erode(fg_bin, kern)
     ring = (fg_bin == 1) & (eroded == 0)
 
-    # 限定在头肩/上半身范围内，偏向背光侧
+    # 限定在头肩/上半身范围内，严格取单边
     x1, y1, x2, y2 = face_bbox
     fcx = 0.5 * (x1 + x2)
     fh = max(60, y2 - y1)
     y_top = max(0, int(y1 - fh * 0.8))
     y_bot = min(h, int(y2 + fh * 1.6))
 
+    target_side = shadow_side if rim_side == "auto_opposite" else rim_side
     spatial = np.zeros((h, w), dtype=bool)
-    if shadow_side == "right":
+    if target_side == "right":
         spatial[y_top:y_bot, int(fcx):] = True
     else:
         spatial[y_top:y_bot, :int(fcx)] = True
 
     out = ring & spatial
-    # 若限定后太少，放宽为全上半身边缘
     if out.sum() < 80:
         spatial_all = np.zeros((h, w), dtype=bool)
         spatial_all[y_top:y_bot, :] = True
@@ -335,7 +340,11 @@ def _sample_bg_median(Y_arr: np.ndarray, bg_mask: np.ndarray) -> float:
     return float(np.median(trimmed)) if trimmed.size > 0 else float(np.median(vals))
 
 
-def extract_pair_measurement(shot1: DecodedImage, shot2: DecodedImage) -> tuple[MeasurementInput, str, str]:
+def extract_pair_measurement(
+    shot1: DecodedImage,
+    shot2: DecodedImage,
+    rim_side: str = "auto_opposite",
+) -> tuple[MeasurementInput, str, str]:
     """双图语义采样与解耦前标量统计量提取。"""
     h, w = shot2.Y_lin_norm.shape
     warnings: list[dict[str, str]] = []
@@ -407,7 +416,7 @@ def extract_pair_measurement(shot1: DecodedImage, shot2: DecodedImage) -> tuple[
     bg_amb = _sample_bg_median(shot1.Y_lin_norm, bg_mask1)
     bg_tot = _sample_bg_median(shot2.Y_lin_norm, bg_mask2)
 
-    rim_mask2 = _build_rim_mask(fg_alpha, face2.bbox, shadow_side)
+    rim_mask2 = _build_rim_mask(fg_alpha, face2.bbox, shadow_side, rim_side=rim_side)
     rim_mask1 = (
         cv2.resize(rim_mask2.astype(np.uint8), (w1, h1), interpolation=cv2.INTER_NEAREST).astype(bool)
         if (h1, w1) != (h, w)
@@ -449,7 +458,10 @@ def extract_pair_measurement(shot1: DecodedImage, shot2: DecodedImage) -> tuple[
     return meas, overlay_url, zoom_url
 
 
-def extract_single_measurement(img: DecodedImage) -> tuple[dict[str, Any], str, str]:
+def extract_single_measurement(
+    img: DecodedImage,
+    rim_side: str = "auto_opposite",
+) -> tuple[dict[str, Any], str, str]:
     """单图诊断模式（用户仅有单张 A7C 原图时测出 4 区 EV、光比与叠加图）。"""
     h, w = img.Y_lin_norm.shape
     lifted = _make_visual_lifted_copy(img.preview_bgr)
@@ -479,7 +491,7 @@ def extract_single_measurement(img: DecodedImage) -> tuple[dict[str, Any], str, 
         key_val, shd_val, key_poly, shd_poly, key_mask = r_val, l_val, face.right_poly, face.left_poly, r_mask
 
     bg_val = _sample_bg_median(img.Y_lin_norm, bg_mask)
-    rim_mask = _build_rim_mask(fg_alpha, face.bbox, shadow_side)
+    rim_mask = _build_rim_mask(fg_alpha, face.bbox, shadow_side, rim_side=rim_side)
     rim_val = float(np.percentile(img.Y_lin_norm[rim_mask], 90.0)) if rim_mask.sum() > 0 else bg_val
     key_clip = float(np.mean(img.clip_mask[key_mask]) * 100.0)
 

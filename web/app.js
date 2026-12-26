@@ -1,6 +1,7 @@
-/* 单页状态机（import → analyzing → result）与离线 API 交互 */
+/* 单页状态机（import → analyzing → result）与双端统一桥接调用 */
 (function () {
   const I = window.Icons;
+  const B = window.AppBridge;
   const el = (id) => document.getElementById(id);
 
   const state = {
@@ -10,10 +11,12 @@
     currentPreset: null,
     currentSchema: null,
     dirty: false,
-    files: [],
-    singleFile: null,
+    files: [],          // Web File 对象列表
+    nativeItems: [],    // 安卓选图返回的 {name, size, thumb_url} 列表
     swapPair: false,
     lastResult: null,
+    prevMeasured: null, // 上一轮实测值，用于验收收敛对比
+    expectVerify: false,
     measurementId: null,
     checkedActions: new Set(),
     showFaceZoom: false,
@@ -26,7 +29,7 @@
     t.textContent = msg;
     t.classList.remove("hidden");
     clearTimeout(t._timer);
-    t._timer = setTimeout(() => t.classList.add("hidden"), 2600);
+    t._timer = setTimeout(() => t.classList.add("hidden"), 2800);
   }
 
   function setView(next) {
@@ -41,8 +44,9 @@
   }
 
   async function requestWakeLock() {
+    B.setKeepScreenOn(true);
     try {
-      if ("wakeLock" in navigator && !state.wakeLock) {
+      if (!B.isAndroid() && "wakeLock" in navigator && !state.wakeLock) {
         state.wakeLock = await navigator.wakeLock.request("screen");
         state.wakeLock.addEventListener("release", () => { state.wakeLock = null; });
       }
@@ -50,6 +54,7 @@
   }
 
   function releaseWakeLock() {
+    B.setKeepScreenOn(false);
     try {
       if (state.wakeLock) {
         state.wakeLock.release();
@@ -74,7 +79,12 @@
   }
 
   function fileSizeStr(bytes) {
+    if (!bytes || bytes <= 0) return "";
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function hasPreviewableImage(name) {
+    return /\.(jpe?g|png|webp)$/i.test(name || "");
   }
 
   // ==================== 预设管理 ====================
@@ -84,8 +94,7 @@
   }
 
   async function loadPresetList(selectName) {
-    const res = await fetch("/api/presets");
-    const data = await res.json();
+    const data = await B.listPresets();
     state.presets = data.presets || [];
     const sel = el("preset-select");
     sel.innerHTML = "";
@@ -103,23 +112,22 @@
   }
 
   async function loadPresetDetail(name, triggerRecalc = true) {
-    const res = await fetch(`/api/presets/${encodeURIComponent(name)}`);
-    if (!res.ok) {
-      showToast("加载预设失败");
-      return;
-    }
-    const data = await res.json();
-    state.currentPresetName = name;
-    state.currentPreset = data.preset;
-    state.currentSchema = data.schema;
-    state.dirty = false;
-    el("preset-select").value = name;
-    el("drawer-preset-name").textContent = data.preset.display_name || name;
-    el("camera-badge").textContent = (data.preset.camera_profile && data.preset.camera_profile.model) || "Sony A7C";
-    updateDirtyUI();
-    renderDrawerForm();
-    if (triggerRecalc && state.measurementId) {
-      await recalculateNow();
+    try {
+      const data = await B.getPreset(name);
+      state.currentPresetName = name;
+      state.currentPreset = data.preset;
+      state.currentSchema = data.schema;
+      state.dirty = false;
+      el("preset-select").value = name;
+      el("drawer-preset-name").textContent = data.preset.display_name || name;
+      el("camera-badge").textContent = (data.preset.camera_profile && data.preset.camera_profile.model) || "Sony A7C";
+      updateDirtyUI();
+      renderDrawerForm();
+      if (triggerRecalc && state.measurementId) {
+        await recalculateNow();
+      }
+    } catch (e) {
+      showToast(e.message || "加载预设失败");
     }
   }
 
@@ -150,22 +158,16 @@
   }
 
   async function saveOverwrite() {
-    const res = await fetch(`/api/presets/${encodeURIComponent(state.currentPresetName)}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ preset: state.currentPreset }),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      showToast(err.detail || "保存失败");
-      return;
+    try {
+      const data = await B.savePreset(state.currentPresetName, state.currentPreset);
+      state.currentPreset = data.preset;
+      state.currentSchema = data.schema;
+      state.dirty = false;
+      updateDirtyUI();
+      showToast("预设已覆盖保存");
+    } catch (e) {
+      showToast(e.message || "保存失败");
     }
-    const data = await res.json();
-    state.currentPreset = data.preset;
-    state.currentSchema = data.schema;
-    state.dirty = false;
-    updateDirtyUI();
-    showToast("预设已覆盖保存");
   }
 
   async function saveAsNew() {
@@ -175,59 +177,50 @@
     const clone = JSON.parse(JSON.stringify(state.currentPreset));
     clone.preset_name = rawName.trim();
     clone.display_name = disp.trim();
-    const res = await fetch("/api/presets", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ preset_name: clone.preset_name, preset: clone }),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      showToast(err.detail || "另存失败");
-      return;
+    try {
+      await B.createPreset(clone.preset_name, clone);
+      await loadPresetList(clone.preset_name);
+      showToast("已另存为新预设");
+    } catch (e) {
+      showToast(e.message || "另存失败");
     }
-    await loadPresetList(clone.preset_name);
-    showToast("已另存为新预设");
   }
 
-  function exportPreset() {
-    window.location.href = `/api/presets/${encodeURIComponent(state.currentPresetName)}/export`;
+  async function exportPreset() {
+    try {
+      const res = await B.exportPreset(state.currentPresetName);
+      if (B.isAndroid() && res && res.message) showToast(res.message);
+    } catch (e) {
+      showToast(e.message || "导出失败");
+    }
   }
 
   async function importPresetFile(file) {
     try {
       const txt = await file.text();
       const obj = JSON.parse(txt);
-      const res = await fetch("/api/presets/import", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ preset: obj }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        showToast(err.detail || "导入失败");
-        return;
-      }
-      const data = await res.json();
+      const data = await B.importPreset(obj);
       await loadPresetList(data.preset.preset_name);
       showToast("预设导入成功");
-    } catch (_) {
-      showToast("JSON 格式无效");
+    } catch (e) {
+      showToast(e.message || "JSON 格式无效");
     }
   }
 
   async function resetPresets() {
     if (!confirm("确认将内置预设恢复出厂默认值？自定义预设会保留。")) return;
-    const res = await fetch("/api/presets/reset", { method: "POST" });
-    if (res.ok) {
+    try {
+      await B.resetPresets();
       await loadPresetList(state.currentPresetName);
       showToast("已恢复出厂默认预设");
+    } catch (e) {
+      showToast(e.message || "恢复失败");
     }
   }
 
   // ==================== 沙盒 ====================
   async function loadSandboxList() {
-    const res = await fetch("/api/sandbox");
-    const data = await res.json();
+    const data = await B.listSandbox();
     const list = el("sandbox-list");
     list.innerHTML = "";
     for (const sc of data.scenarios || []) {
@@ -250,37 +243,57 @@
     setView("analyzing");
     const steps = ["读取沙盒参数", "四路线性解耦", "离散机身优化", "实际倍率回代", "生成诊断清单"];
     renderSteps(steps, 0);
-    await tickSteps(steps.length, 90);
+    await tickSteps(steps.length, 80);
     const body = state.dirty
       ? { preset_override: state.currentPreset }
       : { preset_name: state.currentPresetName };
-    const res = await fetch(`/api/sandbox/${encodeURIComponent(scenarioId)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      markStepFail(steps, 2, "沙盒求解失败");
-      return;
+    try {
+      const data = await B.runSandbox(scenarioId, body);
+      renderResult(data);
+    } catch (e) {
+      markStepFail(steps, 2, e.message || "沙盒求解失败");
     }
-    const data = await res.json();
-    renderResult(data);
   }
 
   // ==================== 导入与分析 ====================
+  function setSlotPreview(slot, name, size, thumbUrl, webFile) {
+    el(`pair-name-${slot}`).textContent = name || "";
+    el(`pair-size-${slot}`).textContent = fileSizeStr(size);
+    const imgEl = el(`pair-thumb-${slot}`);
+    const emptyEl = el(`pair-empty-${slot}`);
+    if (thumbUrl) {
+      imgEl.src = thumbUrl;
+      imgEl.classList.remove("hidden");
+      emptyEl.classList.add("hidden");
+    } else if (webFile && hasPreviewableImage(name)) {
+      imgEl.src = URL.createObjectURL(webFile);
+      imgEl.classList.remove("hidden");
+      emptyEl.classList.add("hidden");
+    } else {
+      imgEl.removeAttribute("src");
+      imgEl.classList.add("hidden");
+      emptyEl.classList.remove("hidden");
+    }
+  }
+
   function updateImportPreview() {
     const wrap = el("pair-preview");
     const btn = el("btn-start");
-    if (state.files.length >= 2) {
-      const [a, b] = state.swapPair ? [state.files[1], state.files[0]] : [state.files[0], state.files[1]];
-      el("pair-name-1").textContent = a.name;
-      el("pair-size-1").textContent = fileSizeStr(a.size);
-      el("pair-name-2").textContent = b.name;
-      el("pair-size-2").textContent = fileSizeStr(b.size);
+    const items = B.isAndroid() ? state.nativeItems : state.files;
+
+    if (items.length >= 2) {
+      const [a, b] = state.swapPair ? [items[1], items[0]] : [items[0], items[1]];
+      if (B.isAndroid()) {
+        setSlotPreview(1, a.name, a.size, a.thumb_url, null);
+        setSlotPreview(2, b.name, b.size, b.thumb_url, null);
+      } else {
+        setSlotPreview(1, a.name, a.size, "", a);
+        setSlotPreview(2, b.name, b.size, "", b);
+      }
       wrap.classList.remove("hidden");
       btn.disabled = false;
       btn.textContent = "开始测光";
-    } else if (state.files.length === 1) {
+    } else if (items.length === 1) {
       wrap.classList.add("hidden");
       btn.disabled = false;
       btn.textContent = "单图快速测光（仅诊断）";
@@ -297,6 +310,23 @@
     state.files = arr;
     state.swapPair = false;
     updateImportPreview();
+  }
+
+  async function pickImages() {
+    if (B.isAndroid()) {
+      try {
+        const res = await B.pickImagesNative();
+        if (res && Array.isArray(res.items) && res.items.length > 0) {
+          state.nativeItems = res.items.slice(0, 2);
+          state.swapPair = false;
+          updateImportPreview();
+        }
+      } catch (e) {
+        showToast(e.message || "选图失败");
+      }
+    } else {
+      el("file-input").click();
+    }
   }
 
   function renderSteps(names, activeIdx) {
@@ -346,56 +376,29 @@
   }
 
   async function startAnalyze() {
-    if (state.files.length === 0) return;
-    if (state.files.length === 1) {
-      await runSingleAnalyze(state.files[0]);
-      return;
-    }
-    const steps = ["校验 EXIF 一致性", "16-bit 线性解码", "识别人脸与人像", "解算离散机身参数", "反算三盏灯调档"];
+    const isAnd = B.isAndroid();
+    const count = isAnd ? state.nativeItems.length : state.files.length;
+    if (count === 0) return;
+
+    const steps = count === 1
+      ? ["读取 RAW / EXIF", "16-bit 线性解码", "识别人脸与人像", "对比当前预设", "生成采样校验图"]
+      : ["校验 EXIF 一致性", "16-bit 线性解码", "识别人脸与人像", "解算离散机身参数", "反算三盏灯调档"];
+
     setView("analyzing");
     renderSteps(steps, 0);
-    const fd = new FormData();
-    fd.append("file1", state.files[0]);
-    fd.append("file2", state.files[1]);
-    fd.append("preset_name", state.currentPresetName);
-    fd.append("swap", String(state.swapPair));
 
     try {
-      const fetchPromise = fetch("/api/analyze", { method: "POST", body: fd });
+      const req = isAnd
+        ? B.analyzeSelectedNative(state.currentPresetName, state.swapPair)
+        : (count === 1
+            ? B.analyzeSingleWeb(state.files[0], state.currentPresetName)
+            : B.analyzePairWeb(state.files[0], state.files[1], state.currentPresetName, state.swapPair));
       await tickSteps(2, 160);
-      const res = await fetchPromise;
-      const data = await res.json();
-      if (!res.ok) {
-        markStepFail(steps, 1, data.detail || "分析失败");
-        return;
-      }
+      const data = await req;
       await tickSteps(steps.length, 60);
       renderResult(data);
     } catch (e) {
-      markStepFail(steps, 1, String(e.message || e));
-    }
-  }
-
-  async function runSingleAnalyze(file) {
-    const steps = ["读取 RAW / EXIF", "16-bit 线性解码", "识别人脸与人像", "对比当前预设", "生成采样校验图"];
-    setView("analyzing");
-    renderSteps(steps, 0);
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("preset_name", state.currentPresetName);
-    try {
-      const fetchPromise = fetch("/api/analyze-single", { method: "POST", body: fd });
-      await tickSteps(2, 180);
-      const res = await fetchPromise;
-      const data = await res.json();
-      if (!res.ok) {
-        markStepFail(steps, 1, data.detail || "单图分析失败");
-        return;
-      }
-      await tickSteps(steps.length, 60);
-      renderResult(data);
-    } catch (e) {
-      markStepFail(steps, 1, String(e.message || e));
+      markStepFail(steps, 1, e.message || "分析失败");
     }
   }
 
@@ -404,18 +407,20 @@
     const payload = { measurement_id: state.measurementId };
     if (useOverride || state.dirty) payload.preset_override = state.currentPreset;
     else payload.preset_name = state.currentPresetName;
-    const res = await fetch("/api/recalculate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    renderResult(data, true);
+    try {
+      const data = await B.recalculate(payload);
+      renderResult(data, true);
+    } catch (_) {}
   }
 
   // ==================== 渲染结果页 ====================
   function renderResult(res, preserveChecked = false) {
+    // 仅在点击「再拍一组验收」后的新一轮测光展示收敛对比
+    const showCompare = !preserveChecked && state.expectVerify && state.prevMeasured && res.measured && Object.keys(res.measured).length > 0;
+    if (!preserveChecked && !state.expectVerify) {
+      state.prevMeasured = null;
+    }
+
     state.lastResult = res;
     state.measurementId = res.measurement_id || state.measurementId;
     if (!preserveChecked) state.checkedActions.clear();
@@ -425,14 +430,12 @@
       el("camera-badge").textContent = res.camera_model;
     }
 
-    // 状态总灯（颜色 + 图标 + 文字三重编码）
     const banner = el("status-banner");
     banner.className = "status-banner " + (res.status === "ok" ? "is-ok" : res.status === "bad" || res.blocked ? "is-bad" : "is-warn");
     el("status-icon").innerHTML = res.status === "ok" ? I.checkCircle() : res.status === "bad" || res.blocked ? I.error() : I.warn();
     el("status-title").textContent = res.summary || "";
     el("status-sub").textContent = res.subtitle || "";
 
-    // 风险警告条
     const warnBox = el("warnings-stack");
     warnBox.innerHTML = "";
     for (const w of res.warnings || []) {
@@ -447,8 +450,22 @@
       warnBox.appendChild(bar);
     }
 
-    // 若被 EXIF_MISMATCH 阻断，隐藏仪表盘
     const m = res.measured || {};
+    const compareSec = el("compare-section");
+    if (showCompare) {
+      const pm = state.prevMeasured;
+      el("compare-grid").innerHTML = `
+        <div><div class="compare-prev mono">${fmtEV(pm.bg_ev)} →</div><div class="compare-now mono">${fmtEV(m.bg_ev)}</div><div class="expect-label">背景</div></div>
+        <div><div class="compare-prev mono">${fmtEV(pm.shadow_ev)} →</div><div class="compare-now mono">${fmtEV(m.shadow_ev)}</div><div class="expect-label">暗颊</div></div>
+        <div><div class="compare-prev mono">${fmtEV(pm.key_ev)} →</div><div class="compare-now mono">${fmtEV(m.key_ev)}</div><div class="expect-label">亮颊</div></div>
+        <div><div class="compare-prev mono">${Number(pm.face_contrast ?? 0).toFixed(1)} →</div><div class="compare-now mono">${Number(m.face_contrast ?? 0).toFixed(1)}</div><div class="expect-label">光比</div></div>
+      `;
+      compareSec.classList.remove("hidden");
+      state.expectVerify = false;
+    } else if (!preserveChecked) {
+      compareSec.classList.add("hidden");
+    }
+
     const hasMeter = Object.keys(m).length > 0;
     el("meter-section").classList.toggle("hidden", !hasMeter);
     el("actions-section").classList.toggle("hidden", !res.actions || res.actions.length === 0);
@@ -476,7 +493,6 @@
         grid.appendChild(cell);
       }
 
-      // 横向光比刻度尺（-3 ~ +3 EV）
       el("ratio-now").textContent = Number(m.face_contrast ?? 0).toFixed(1);
       el("ratio-now").className = "mono " + sevClass((m.face_contrast ?? 0) - (m.target_contrast ?? 0));
       el("ratio-target").textContent = `${Number(m.target_contrast ?? 0).toFixed(1)} EV`;
@@ -489,7 +505,6 @@
       el("ratio-band").style.width = `${Math.max(4, Math.abs(bandRight - bandLeft))}%`;
     }
 
-    // 执行清单（可勾选划线）
     const actBox = el("actions-list");
     actBox.innerHTML = "";
     for (const act of res.actions || []) {
@@ -515,7 +530,6 @@
       actBox.appendChild(card);
     }
 
-    // 预期落点
     const ex = res.expected || {};
     if (Object.keys(ex).length > 0) {
       el("expect-grid").innerHTML = `
@@ -527,7 +541,6 @@
       el("expect-status").textContent = ex.all_good ? "照做即可达标" : "按红线最优收敛";
     }
 
-    // 采样校验图
     const imgEl = el("overlay-img");
     if (res.overlay_image) {
       imgEl.src = res.overlay_image;
@@ -536,7 +549,6 @@
       el("overlay-section").classList.add("hidden");
     }
 
-    // EXIF 条
     if (res.exif_current) {
       const c = res.exif_current;
       el("exif-strip").textContent = `实拍参数：${c.shutter} · f/${Number(c.aperture).toFixed(1)} · ISO ${c.iso} · ${c.focal_length}mm · ${res.source_format || ""}`;
@@ -548,25 +560,42 @@
     setView("result");
   }
 
+  // ==================== 折叠块持久化 ====================
+  function bindDisclosure(toggleId, bodyId, chevId, storageKey, defaultOpen) {
+    const body = el(bodyId);
+    const chev = el(chevId);
+    let open = defaultOpen;
+    if (storageKey) {
+      const saved = localStorage.getItem(storageKey);
+      if (saved === "0") open = false;
+      else if (saved === "1") open = true;
+    }
+    const apply = () => {
+      body.classList.toggle("hidden", !open);
+      chev.innerHTML = open ? I.chevronUp() : I.chevronDown();
+    };
+    apply();
+    el(toggleId).addEventListener("click", () => {
+      open = !open;
+      apply();
+      if (storageKey) localStorage.setItem(storageKey, open ? "1" : "0");
+    });
+  }
+
   // ==================== 事件绑定 ====================
   function bindEvents() {
-    // 图标注入
     el("btn-settings").innerHTML = I.settings();
     el("drop-icon").innerHTML = I.upload();
     el("btn-swap").innerHTML = I.swap();
     el("drawer-close").innerHTML = I.close();
 
-    // 顶栏预设下拉
-    el("preset-select").addEventListener("change", (e) => {
-      loadPresetDetail(e.target.value, true);
-    });
+    el("preset-select").addEventListener("change", (e) => loadPresetDetail(e.target.value, true));
     el("btn-settings").addEventListener("click", openDrawer);
     el("drawer-close").addEventListener("click", closeDrawer);
     el("drawer-backdrop").addEventListener("click", (e) => {
       if (e.target === el("drawer-backdrop")) closeDrawer();
     });
 
-    // 抽屉底部操作
     el("btn-preset-save").addEventListener("click", saveOverwrite);
     el("btn-preset-saveas").addEventListener("click", saveAsNew);
     el("btn-preset-export").addEventListener("click", exportPreset);
@@ -577,51 +606,74 @@
       e.target.value = "";
     });
 
-    // 红光夜视开关
+    // 可选 0.0 EV 灰墙标定
+    el("btn-calibrate").addEventListener("click", async () => {
+      if (B.isAndroid()) {
+        try {
+          const res = await B.calibrateNative();
+          if (res && res.ok) showToast(`已标定 ${res.calibration.model} 零点: ${res.calibration.anchor_cwl}`);
+        } catch (e) {
+          showToast(e.message || "标定失败");
+        }
+      } else {
+        el("cal-file-input").click();
+      }
+    });
+    el("cal-file-input").addEventListener("change", async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      try {
+        const res = await B.calibrateWeb(f, "");
+        if (res && res.ok) showToast(`已标定 ${res.calibration.model} 零点: ${res.calibration.anchor_cwl}`);
+      } catch (err) {
+        showToast(err.message || "标定失败");
+      }
+      e.target.value = "";
+    });
+
     el("night-vision-toggle").addEventListener("change", (e) => {
       document.documentElement.classList.toggle("night-vision", e.target.checked);
     });
 
-    // 文件选择与拖放
     const dz = el("dropzone");
     const fi = el("file-input");
-    dz.addEventListener("click", () => fi.click());
+    dz.addEventListener("click", pickImages);
     fi.addEventListener("change", (e) => handleFiles(e.target.files));
-    dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("drag-over"); });
-    dz.addEventListener("dragleave", () => dz.classList.remove("drag-over"));
-    dz.addEventListener("drop", (e) => {
-      e.preventDefault();
-      dz.classList.remove("drag-over");
-      handleFiles(e.dataTransfer.files);
-    });
+    if (!B.isAndroid()) {
+      dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("drag-over"); });
+      dz.addEventListener("dragleave", () => dz.classList.remove("drag-over"));
+      dz.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dz.classList.remove("drag-over");
+        handleFiles(e.dataTransfer.files);
+      });
+    }
 
     el("btn-swap").addEventListener("click", () => {
       state.swapPair = !state.swapPair;
       updateImportPreview();
     });
 
-    // 沙盒折叠
-    el("sandbox-toggle").addEventListener("click", () => {
-      const body = el("sandbox-body");
-      const open = body.classList.toggle("hidden") === false;
-      el("sandbox-chevron").innerHTML = open ? I.chevronUp() : I.chevronDown();
-    });
-    el("sandbox-chevron").innerHTML = I.chevronDown();
+    bindDisclosure("guide-toggle", "guide-body", "guide-chevron", "cfa_guide_open", true);
+    bindDisclosure("sandbox-toggle", "sandbox-body", "sandbox-chevron", null, false);
+    bindDisclosure("cal-toggle", "cal-body", "cal-chevron", null, false);
 
-    // 主按钮
     el("btn-start").addEventListener("click", startAnalyze);
     el("btn-remeter").addEventListener("click", () => {
+      state.expectVerify = false;
       setView("import");
     });
     el("btn-verify").addEventListener("click", () => {
+      state.prevMeasured = state.lastResult ? state.lastResult.measured : null;
+      state.expectVerify = Boolean(state.prevMeasured);
       state.files = [];
+      state.nativeItems = [];
       el("file-input").value = "";
       updateImportPreview();
       setView("import");
-      el("file-input").click();
+      pickImages();
     });
 
-    // 校验图点击切换面部放大
     const toggleZoom = () => {
       if (!state.lastResult || !state.lastResult.face_zoom_image) return;
       state.showFaceZoom = !state.showFaceZoom;
@@ -631,15 +683,13 @@
     el("overlay-img").addEventListener("click", toggleZoom);
     el("overlay-toggle-zoom").addEventListener("click", toggleZoom);
     el("btn-manual-roi").addEventListener("click", () => {
-      showToast("手动拖拽 4 个采样圆点已列为 v2 规划");
+      showToast("手动拖拽 4 个采样圆点已规划至 v2，遇到特殊头饰暂继承上次参数");
     });
   }
 
   async function loadServerInfo() {
     try {
-      const res = await fetch("/api/server-info");
-      if (!res.ok) return;
-      const info = await res.json();
+      const info = await B.getServerInfo();
       const verText = `v${info.version}`;
       document.title = `${info.app_name} ${verText}`;
       el("app-name").textContent = info.app_name;
@@ -649,7 +699,11 @@
       el("drawer-stage-label").textContent = info.stage_label || "";
       el("stage-notice-text").textContent = info.stage_notice || "";
       el("stage-notice-bar").classList.toggle("hidden", Boolean(info.usable));
-      el("drawer-lan-url").textContent = info.lan_url || "—";
+      if (B.isAndroid()) {
+        el("drawer-lan-row").textContent = "运行模式：纯离线安卓原生引擎（LibRaw + MediaPipe）";
+      } else {
+        el("drawer-lan-url").textContent = info.lan_url || "—";
+      }
     } catch (_) {}
   }
 
