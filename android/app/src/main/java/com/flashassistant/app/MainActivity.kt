@@ -162,8 +162,8 @@ class MainActivity : AppCompatActivity() {
                             reqId,
                             JSONObject()
                                 .put("app_name", "FlashAssistant")
-                                .put("version", "1.1.0")
-                                .put("stage_label", "v1.1.0 原型 · 预设待实拍定型")
+                                .put("version", "1.1.1")
+                                .put("stage_label", "v1.1.1 原型 · 预设待实拍定型")
                                 .put("stage_notice", "纯离线安卓原型（LibRaw + MediaPipe），当前仅做前期拍摄引导；预设可在右上角随时修改。")
                                 .put("usable", false)
                                 .put("lan_url", "纯离线本机运行")

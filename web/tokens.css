@@ -45,7 +45,14 @@
   --red-filter: sepia(100%) hue-rotate(-52deg) saturate(260%) brightness(0.62);
 }
 
-/* 可选：暗馆红光夜视模式 */
-html.night-vision body {
+/* 可选：暗馆红光夜视模式（避免给 body 加 filter 创建包含块导致 fixed 底栏掉落） */
+html.night-vision {
+  background: var(--bg);
+}
+html.night-vision .topbar,
+html.night-vision .app-main,
+html.night-vision .bottom-bar,
+html.night-vision .drawer-backdrop,
+html.night-vision .toast {
   filter: var(--red-filter);
 }

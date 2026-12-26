@@ -16,5 +16,10 @@ window.Icons = (function () {
     chevronUp: () => wrap('<polyline points="18 15 12 9 6 15"/>'),
     zoom: () => wrap('<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/>'),
     eye: () => wrap('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>'),
+    flashOff: () => wrap('<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/><line x1="2" y1="2" x2="22" y2="22"/>'),
+    flashOn: () => wrap('<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>'),
+    arrowLeft: () => wrap('<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>'),
+    arrowRight: () => wrap('<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>'),
+    compass: () => wrap('<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>'),
   };
 })();

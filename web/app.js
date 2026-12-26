@@ -34,13 +34,34 @@
 
   function setView(next) {
     state.view = next;
+    el("view-wizard").classList.toggle("hidden", next !== "wizard");
     el("view-import").classList.toggle("hidden", next !== "import");
     el("view-analyzing").classList.toggle("hidden", next !== "analyzing");
     el("view-result").classList.toggle("hidden", next !== "result");
+    el("bar-wizard").classList.toggle("hidden", next !== "wizard");
     el("bar-import").classList.toggle("hidden", next !== "import");
     el("bar-result").classList.toggle("hidden", next !== "result");
+    if (next === "wizard" && window.ShootingWizard) {
+      window.ShootingWizard.render();
+    }
+    if (next === "import") {
+      updateWizardSummaryStrip();
+    }
     if (next === "result") requestWakeLock();
     else releaseWakeLock();
+    window.scrollTo(0, 0);
+  }
+
+  function updateWizardSummaryStrip() {
+    const strip = el("wizard-summary-strip");
+    if (!strip || !window.ShootingWizard) return;
+    const sum = window.ShootingWizard.getSummary();
+    if (sum && sum.text) {
+      strip.textContent = sum.text;
+      strip.classList.remove("hidden");
+    } else {
+      strip.classList.add("hidden");
+    }
   }
 
   async function requestWakeLock() {
@@ -123,6 +144,7 @@
       el("camera-badge").textContent = (data.preset.camera_profile && data.preset.camera_profile.model) || "Sony A7C";
       updateDirtyUI();
       renderDrawerForm();
+      if (window.ShootingWizard) window.ShootingWizard.render();
       if (triggerRecalc && state.measurementId) {
         await recalculateNow();
       }
@@ -140,6 +162,7 @@
         state.dirty = true;
         updateDirtyUI();
         if (needsRerender) renderDrawerForm();
+        if (window.ShootingWizard) window.ShootingWizard.render();
         if (state.measurementId) {
           clearTimeout(state.recalcTimer);
           state.recalcTimer = setTimeout(() => recalculateNow(true), 180);
@@ -654,10 +677,11 @@
       updateImportPreview();
     });
 
-    bindDisclosure("guide-toggle", "guide-body", "guide-chevron", "cfa_guide_open", true);
+    bindDisclosure("guide-toggle", "guide-body", "guide-chevron", "cfa_guide_open_v111", false);
     bindDisclosure("sandbox-toggle", "sandbox-body", "sandbox-chevron", null, false);
     bindDisclosure("cal-toggle", "cal-body", "cal-chevron", null, false);
 
+    el("btn-open-wizard").addEventListener("click", () => setView("wizard"));
     el("btn-start").addEventListener("click", startAnalyze);
     el("btn-remeter").addEventListener("click", () => {
       state.expectVerify = false;
@@ -709,11 +733,29 @@
 
   async function init() {
     bindEvents();
-    setView("import");
     await Promise.all([loadServerInfo(), loadPresetList(), loadSandboxList()]);
+    if (window.ShootingWizard) {
+      window.ShootingWizard.init({
+        container: el("view-wizard"),
+        bottomBar: el("bar-wizard"),
+        getPreset: () => state.currentPreset,
+        onGoImport: (fromFinish) => {
+          setView("import");
+          if (fromFinish) showToast("粗调参数已记录，请选入两连拍原图精调");
+        },
+        onToast: showToast,
+      });
+    }
     const params = new URLSearchParams(window.location.search);
     const sbx = params.get("sandbox");
-    if (sbx) await runSandboxScenario(sbx);
+    const wantView = params.get("view");
+    if (sbx) {
+      await runSandboxScenario(sbx);
+    } else if (wantView === "import") {
+      setView("import");
+    } else {
+      setView("wizard");
+    }
     if (params.get("drawer") === "1") openDrawer();
   }
 
