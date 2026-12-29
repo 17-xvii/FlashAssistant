@@ -98,6 +98,16 @@ def format_power_hint(current_power: str, delta_ev: float) -> str:
     return f"{s} → 1/{nearest_d} {rem:+.1f}"
 
 
+def format_distance_hint(delta_ev: float) -> str:
+    """按平方反比定律将功率调档换算为等价灯距倍率提示（越近越柔，越远全身越均匀）。"""
+    if abs(delta_ev) < 0.3:
+        return ""
+    ratio = 2.0 ** (-delta_ev / 2.0)
+    if delta_ev > 0:
+        return f"或拉近至约 {ratio:.2f}× 距离（更柔，半身适用）"
+    return f"或退远至约 {ratio:.2f}× 距离（全身更均匀）"
+
+
 @dataclass
 class ExifInfo:
     iso: float = 100.0
@@ -156,7 +166,7 @@ def _pick_aperture_grid(cur_ap: float, fallback_list: list[float]) -> list[float
     return cands
 
 
-def solve(meas: MeasurementInput, preset: PresetConfig) -> dict[str, Any]:
+def solve(meas: MeasurementInput, preset: PresetConfig, ignore_rim: bool = False) -> dict[str, Any]:
     """执行完整确定性双图解耦与离散求解，返回前端直接消费的结构化 JSON。"""
     warnings: list[dict[str, str]] = list(meas.extra_warnings)
     cam = preset.camera_profile
@@ -437,44 +447,48 @@ def solve(meas: MeasurementInput, preset: PresetConfig) -> dict[str, Any]:
     rim_delta_cmd = 0.0
     rim_note = ""
     i_rim_amb_new = i_rim_amb * k_amb
-    if tgt.rim_mode == "relative_lift":
-        i_rim_ideal = i_rim_amb_new * to_intensity(tgt.rim_lift_target_ev)
-        i_rim_cap = to_intensity(tgt.rim_ceiling_ev)
-        if i_rim_ideal > i_rim_cap:
-            i_rim_target = i_rim_cap
+    if ignore_rim:
+        rim_status = "ignored"
+        rim_note = "已暂忽略轮廓光"
+    else:
+        if tgt.rim_mode == "relative_lift":
+            i_rim_ideal = i_rim_amb_new * to_intensity(tgt.rim_lift_target_ev)
+            i_rim_cap = to_intensity(tgt.rim_ceiling_ev)
+            if i_rim_ideal > i_rim_cap:
+                i_rim_target = i_rim_cap
+                warnings.append({
+                    "code": "RIM_CEILING_CLAMPED",
+                    "level": "info",
+                    "title": "轮廓防过曝保护",
+                    "message": f"按提亮比计算会超过防过曝天花板 {tgt.rim_ceiling_ev:+.1f} EV（常见于白/浅发），已自动钳位至天花板。",
+                })
+            else:
+                i_rim_target = i_rim_ideal
+        else:
+            i_rim_target = to_intensity(tgt.rim_target_abs)
+
+        i_rim_req = i_rim_target - i_rim_amb_new
+        if i_rim_req <= 0.0:
+            rim_status = "overfill"
+            rim_note = "关闭轮廓光（边缘环境已达标）"
             warnings.append({
-                "code": "RIM_CEILING_CLAMPED",
+                "code": "AMBIENT_OVERFILLS_RIM",
                 "level": "info",
-                "title": "轮廓防过曝保护",
-                "message": f"按提亮比计算会超过防过曝天花板 {tgt.rim_ceiling_ev:+.1f} EV（常见于白/浅发），已自动钳位至天花板。",
+                "title": "轮廓区环境已够亮",
+                "message": "边缘环境光已达到目标亮度，建议关闭轮廓光避免发丝/肩部过曝。",
+            })
+        elif i_rim < max(0.1 * i_rim_amb, 1e-5):
+            rim_status = "weak"
+            rim_note = "未检测到有效闪光增量"
+            warnings.append({
+                "code": "FLASH_SIGNAL_TOO_WEAK",
+                "level": "bad",
+                "title": "轮廓光信号过弱",
+                "message": "未检测到有效轮廓光增量，请检查轮廓灯是否正常引闪，或点右上「暂忽略轮廓光」。",
             })
         else:
-            i_rim_target = i_rim_ideal
-    else:
-        i_rim_target = to_intensity(tgt.rim_target_abs)
-
-    i_rim_req = i_rim_target - i_rim_amb_new
-    if i_rim_req <= 0.0:
-        rim_status = "overfill"
-        rim_note = "关闭轮廓光（边缘环境已达标）"
-        warnings.append({
-            "code": "AMBIENT_OVERFILLS_RIM",
-            "level": "info",
-            "title": "轮廓区环境已够亮",
-            "message": "边缘环境光已达到目标亮度，建议关闭轮廓光避免发丝/肩部过曝。",
-        })
-    elif i_rim < max(0.1 * i_rim_amb, 1e-5):
-        rim_status = "weak"
-        rim_note = "未检测到有效闪光增量"
-        warnings.append({
-            "code": "FLASH_SIGNAL_TOO_WEAK",
-            "level": "bad",
-            "title": "轮廓光信号过弱",
-            "message": "未检测到有效轮廓光增量，请检查轮廓灯是否正常引闪，并先调至 1/16 功率重测。",
-        })
-    else:
-        rim_delta_raw = math.log2(i_rim_req / (i_rim * k_flash))
-        rim_delta_cmd = round_step(rim_delta_raw, step)
+            rim_delta_raw = math.log2(i_rim_req / (i_rim * k_flash))
+            rim_delta_cmd = round_step(rim_delta_raw, step)
 
     # 6. 组装执行清单（机身永远第 1，三灯按 |ΔEV| 降序）
     actions: list[dict[str, Any]] = []
@@ -519,6 +533,9 @@ def solve(meas: MeasurementInput, preset: PresetConfig) -> dict[str, Any]:
             "far_right": "右侧",
             "front_on_axis": "正面",
             "back_side": "侧后",
+            "side_90_high": "侧向高位",
+            "camera_right_45_eye": "右前 45°",
+            "back_same_side_far": "同侧后方",
         }
         return mapping.get(pos, "")
 
@@ -586,14 +603,16 @@ def solve(meas: MeasurementInput, preset: PresetConfig) -> dict[str, Any]:
             "severity": sev,
             "severity_label": sev_lbl,
             "power_hint": "" if is_keep else format_power_hint(powers.get(lid, ""), delta_cmd),
+            "distance_hint": "" if is_keep else format_distance_hint(delta_cmd),
             "is_keep": is_keep,
         }
 
     light_actions = [
         build_light_action("key", "主光", key_status, key_delta_cmd, key_note),
         build_light_action("fill", "填充光", fill_status, fill_delta_cmd, fill_note),
-        build_light_action("rim", "轮廓光", rim_status, rim_delta_cmd, rim_note),
     ]
+    if not ignore_rim:
+        light_actions.append(build_light_action("rim", "轮廓光", rim_status, rim_delta_cmd, rim_note))
     light_actions.sort(key=lambda a: a["sort_weight"], reverse=True)
     actions.extend(light_actions)
     for idx, act in enumerate(actions, start=1):
@@ -617,7 +636,7 @@ def solve(meas: MeasurementInput, preset: PresetConfig) -> dict[str, Any]:
         exp_key_l_i = max(0.0, i_key) * k_flash * to_intensity(0.0 if abs(key_delta_cmd) < 0.15 else key_delta_cmd)
     exp_key_i = i_key_amb * k_amb + exp_fill_i + exp_key_l_i
 
-    if rim_status == "overfill":
+    if rim_status in ("overfill", "ignored"):
         exp_rim_l_i = 0.0
     elif rim_status == "weak":
         exp_rim_l_i = max(0.0, i_rim) * k_flash
@@ -679,6 +698,7 @@ def solve(meas: MeasurementInput, preset: PresetConfig) -> dict[str, Any]:
             "rim_ev": round(ev_rim_tot, 2),
             "rim_lift_ev": round(ev_rim_lift_now, 2),
             "rim_mode": tgt.rim_mode,
+            "rim_ignored": bool(ignore_rim),
             "rim_target": round(rim_target_display, 2),
             "rim_diff": round((ev_rim_lift_now if tgt.rim_mode == "relative_lift" else ev_rim_tot) - rim_target_display, 2),
             "face_contrast": round(face_contrast_now, 2),

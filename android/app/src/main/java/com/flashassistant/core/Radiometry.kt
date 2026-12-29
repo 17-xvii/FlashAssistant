@@ -133,14 +133,8 @@ object Radiometry {
                 FloatArray(rawRes.yNorm.size) { rawRes.yNorm[it] * ratio }
             } else rawRes.yNorm
 
-            val previewBmp = rawRes.thumbJpeg?.let { jb ->
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(jb, 0, jb.size, opts)
-                var sample = 1
-                while (max(opts.outWidth, opts.outHeight) / sample > maxWorkSide) sample *= 2
-                val rawBmp = BitmapFactory.decodeByteArray(jb, 0, jb.size, BitmapFactory.Options().apply { inSampleSize = sample })
-                rawBmp?.let { rotateBitmapIfNeeded(it, rawRes.workW, rawRes.workH, jb) }
-            } ?: Bitmap.createBitmap(rawRes.previewArgb, rawRes.workW, rawRes.workH, Bitmap.Config.ARGB_8888)
+            // 直接使用 LibRaw 线性解码同源生成的 previewArgb，与 yNorm 1:1 像素对齐，彻底避免内嵌缩略图方向错位
+            val previewBmp = Bitmap.createBitmap(rawRes.previewArgb, rawRes.workW, rawRes.workH, Bitmap.Config.ARGB_8888)
 
             val exif = LightingSolver.ExifInfo(
                 iso = rawRes.iso,

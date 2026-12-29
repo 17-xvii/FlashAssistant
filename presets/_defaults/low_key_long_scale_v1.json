@@ -1,0 +1,39 @@
+{
+  "preset_name": "low_key_long_scale_v1",
+  "display_name": "场馆低长调（暗棚亮人）",
+  "description": "适配仰拍黑灰棚顶漫展场馆：背景留结构压在 -1.6 EV（ISO 100–250 轻松拍），人物高调透亮且从头到脚均匀，轮廓光与主光同侧勾边。",
+  "camera_profile": {
+    "model": "Sony A7C",
+    "max_sync_shutter": "1/160",
+    "min_shutter": "1/100",
+    "allowed_shutters": [0.00625, 0.008, 0.01],
+    "allowed_isos": [100, 125, 160, 200, 250, 320, 400],
+    "default_aperture": 2.0,
+    "aperture_mode": "lock_current",
+    "bright_fallback_apertures": [2.0, 2.2, 2.5, 2.8, 3.2, 3.5, 4.0],
+    "forbid_extended_iso": true
+  },
+  "lighting_topology": {
+    "key_light": { "position": "side_90_high", "role": "sculpt_half_face_with_rim_same_side" },
+    "fill_light": { "position": "camera_right_45_eye", "role": "lift_shadow_keep_contrast" },
+    "rim_light": { "position": "back_same_side_far", "role": "edge_separation" }
+  },
+  "targets_ev": {
+    "background_target": -1.6,
+    "background_deadband": 0.25,
+    "face_shadow_target": -0.2,
+    "face_key_target": 1.2,
+    "face_contrast_ratio": 1.4,
+    "rim_mode": "relative_lift",
+    "rim_side": "same_as_key",
+    "rim_lift_target_ev": 1.2,
+    "rim_ceiling_ev": 1.2,
+    "rim_target_abs": 0.6
+  },
+  "flash_step_rounding": 0.1,
+  "flash_current_powers": {
+    "key": "",
+    "fill": "",
+    "rim": ""
+  }
+}

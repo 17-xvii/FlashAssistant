@@ -119,16 +119,22 @@ window.AppBridge = (function () {
       return callNative("pickImages", {});
     },
 
-    analyzeSelectedNative(presetName, swap) {
-      return callNative("analyzeSelected", { preset_name: presetName, swap: Boolean(swap) });
+    analyzeSelectedNative(presetName, swap, ignoreRim, presetOverride) {
+      return callNative("analyzeSelected", {
+        preset_name: presetName,
+        swap: Boolean(swap),
+        ignore_rim: Boolean(ignoreRim),
+        ...(presetOverride ? { preset_override: presetOverride } : {}),
+      });
     },
 
-    analyzePairWeb(file1, file2, presetName, swap) {
+    analyzePairWeb(file1, file2, presetName, swap, ignoreRim) {
       const fd = new FormData();
       fd.append("file1", file1);
       fd.append("file2", file2);
       fd.append("preset_name", presetName);
       fd.append("swap", String(Boolean(swap)));
+      fd.append("ignore_rim", String(Boolean(ignoreRim)));
       return apiJson("/api/analyze", { method: "POST", body: fd });
     },
 
@@ -142,6 +148,15 @@ window.AppBridge = (function () {
     recalculate(payload) {
       if (isAndroid()) return callNative("recalculate", payload);
       return apiJson("/api/recalculate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    },
+
+    recalculateManualRoi(payload) {
+      if (isAndroid()) return callNative("recalculateManualRoi", payload);
+      return apiJson("/api/recalculate-manual-roi", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),

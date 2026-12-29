@@ -210,7 +210,7 @@ class PresetManager(private val context: Context) {
             "targets_ev.face_contrast_ratio" -> JSONObject().put("path", path).put("label", "目标光比").put("type", "number").put("min", 0.2).put("max", 3.5).put("step", 0.1).put("unit", "EV")
             "targets_ev.background_deadband" -> JSONObject().put("path", path).put("label", "背景免调死区").put("type", "number").put("min", 0.0).put("max", 0.6).put("step", 0.05).put("unit", "EV")
             "targets_ev.rim_mode" -> segField("轮廓光模式", listOf("absolute_ev" to "绝对亮度", "relative_lift" to "同区提亮比"))
-            "targets_ev.rim_side" -> segField("轮廓光单边方向", listOf("auto_opposite" to "自动背光侧", "left" to "左侧", "right" to "右侧"))
+            "targets_ev.rim_side" -> segField("轮廓光单边方向", listOf("same_as_key" to "与主光同侧", "auto_opposite" to "背光侧", "left" to "左侧", "right" to "右侧"))
             "targets_ev.rim_lift_target_ev" -> rangeField("提亮比目标", 0.2, 2.5, 0.1, "EV", "targets_ev.rim_mode", "relative_lift")
             "targets_ev.rim_ceiling_ev" -> rangeField("防过曝天花板", 0.0, 2.5, 0.1, "EV", "targets_ev.rim_mode", "relative_lift")
             "targets_ev.rim_target_abs" -> rangeField("轮廓绝对目标", -1.5, 2.0, 0.1, "EV", "targets_ev.rim_mode", "absolute_ev")

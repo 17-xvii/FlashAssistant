@@ -24,7 +24,12 @@ from src.radiometry import auto_order_pair, calibrate_from_gray_card, decode_byt
 from src.sandbox import list_scenarios, run_sandbox
 from src.solver import ExifInfo, MeasurementInput, format_shutter, severity_of, solve
 from src.version import APP_NAME, IS_USABLE, STAGE_LABEL, STAGE_NOTICE, __version__
-from src.vision import extract_pair_measurement, extract_single_measurement
+from src.vision import (
+    extract_pair_measurement,
+    extract_single_measurement,
+    resample_pair_manual,
+    resample_single_manual,
+)
 
 app = FastAPI(title=APP_NAME, version=__version__)
 preset_mgr = PresetManager()
@@ -40,9 +45,10 @@ def _detect_lan_ip() -> str:
     except Exception:
         return "127.0.0.1"
 
-# 内存缓存最近的标量测光结果（切预设即时重算，不重复解码 RAW）
+# 内存缓存最近的标量测光结果与少量解码图（供切预设即时重算 & 手动 4 区框定毫秒重采样）
 _MEASUREMENT_CACHE: dict[str, dict[str, Any]] = {}
 _CACHE_MAX = 20
+_DECODED_MAX = 3
 
 
 def _cache_put(mid: str, payload: dict[str, Any]) -> None:
@@ -50,6 +56,53 @@ def _cache_put(mid: str, payload: dict[str, Any]) -> None:
         oldest = next(iter(_MEASUREMENT_CACHE))
         del _MEASUREMENT_CACHE[oldest]
     _MEASUREMENT_CACHE[mid] = payload
+    # 只保留最近 _DECODED_MAX 组大图像对象，避免内存堆积
+    decoded_keys = [k for k, v in _MEASUREMENT_CACHE.items() if "decoded_shot2" in v or "decoded_single" in v]
+    while len(decoded_keys) > _DECODED_MAX:
+        old_k = decoded_keys.pop(0)
+        _MEASUREMENT_CACHE[old_k].pop("decoded_shot1", None)
+        _MEASUREMENT_CACHE[old_k].pop("decoded_shot2", None)
+        _MEASUREMENT_CACHE[old_k].pop("decoded_single", None)
+
+
+def _meas_to_dict(meas: MeasurementInput) -> dict[str, Any]:
+    return {
+        "bg_amb": meas.bg_amb,
+        "shadow_amb": meas.shadow_amb,
+        "key_amb": meas.key_amb,
+        "rim_amb": meas.rim_amb,
+        "bg_tot": meas.bg_tot,
+        "shadow_tot": meas.shadow_tot,
+        "key_tot": meas.key_tot,
+        "rim_tot": meas.rim_tot,
+        "key_clipped_pct": meas.key_clipped_pct,
+        "bg_clipped_pct": meas.bg_clipped_pct,
+        "motion_shift_ratio": meas.motion_shift_ratio,
+        "source_format": meas.source_format,
+        "key_side": meas.key_side,
+        "extra_warnings": meas.extra_warnings,
+        "exif": {
+            "iso": meas.exif.iso,
+            "shutter": meas.exif.shutter,
+            "aperture": meas.exif.aperture,
+            "focal_length": meas.exif.focal_length,
+            "model": meas.exif.model,
+        },
+        "exif_shot1": {
+            "iso": meas.exif_shot1.iso,
+            "shutter": meas.exif_shot1.shutter,
+            "aperture": meas.exif_shot1.aperture,
+            "focal_length": meas.exif_shot1.focal_length,
+            "model": meas.exif_shot1.model,
+        } if meas.exif_shot1 else None,
+        "exif_shot2": {
+            "iso": meas.exif_shot2.iso,
+            "shutter": meas.exif_shot2.shutter,
+            "aperture": meas.exif_shot2.aperture,
+            "focal_length": meas.exif_shot2.focal_length,
+            "model": meas.exif_shot2.model,
+        } if meas.exif_shot2 else None,
+    }
 
 
 def _resolve_preset(preset_name: Optional[str], override: Optional[dict[str, Any]] = None) -> PresetConfig:
@@ -196,6 +249,7 @@ def api_list_sandbox() -> dict[str, Any]:
 class SandboxRunBody(BaseModel):
     preset_name: Optional[str] = None
     preset_override: Optional[dict[str, Any]] = None
+    ignore_rim: bool = False
 
 
 @app.post("/api/sandbox/{scenario_id}")
@@ -204,12 +258,22 @@ def api_run_sandbox(scenario_id: str, body: Optional[SandboxRunBody] = None) -> 
         body.preset_name if body else None,
         body.preset_override if body else None,
     )
+    ignore_rim = bool(body.ignore_rim) if body else False
     try:
-        res = run_sandbox(scenario_id, preset)
+        res = run_sandbox(scenario_id, preset, ignore_rim=ignore_rim)
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))
     mid = f"sbx_{uuid.uuid4().hex[:10]}"
-    _cache_put(mid, {"kind": "pair", "measurement": res["measurement"], "overlay_image": res["overlay_image"], "face_zoom_image": res["face_zoom_image"]})
+    _cache_put(mid, {
+        "kind": "pair",
+        "is_sandbox": True,
+        "measurement": res["measurement"],
+        "overlay_image": res["overlay_image"],
+        "face_zoom_image": res["face_zoom_image"],
+        "clean_preview_image": res.get("clean_preview_image", res["overlay_image"]),
+        "rois": res.get("rois"),
+        "shift_px": [0, 0],
+    })
     res["measurement_id"] = mid
     res["mode"] = "sandbox"
     return res
@@ -222,6 +286,7 @@ async def api_analyze(
     file2: UploadFile = File(...),
     preset_name: str = Form(DEFAULT_PRESET_NAME),
     swap: bool = Form(False),
+    ignore_rim: bool = Form(False),
 ) -> dict[str, Any]:
     preset = _resolve_preset(preset_name)
     d1_bytes = await file1.read()
@@ -233,51 +298,21 @@ async def api_analyze(
         raise HTTPException(status_code=400, detail=f"图像解码失败：{e}")
 
     shot1, shot2 = auto_order_pair(img_a, img_b, swap=swap)
-    meas, overlay_url, zoom_url = extract_pair_measurement(shot1, shot2, rim_side=preset.targets_ev.rim_side)
-    res = solve(meas, preset)
+    meas, overlay_url, zoom_url, extra = extract_pair_measurement(shot1, shot2, rim_side=preset.targets_ev.rim_side)
+    res = solve(meas, preset, ignore_rim=ignore_rim)
 
     mid = f"pair_{uuid.uuid4().hex[:10]}"
     _cache_put(mid, {
         "kind": "pair",
-        "measurement": {
-            "bg_amb": meas.bg_amb,
-            "shadow_amb": meas.shadow_amb,
-            "key_amb": meas.key_amb,
-            "rim_amb": meas.rim_amb,
-            "bg_tot": meas.bg_tot,
-            "shadow_tot": meas.shadow_tot,
-            "key_tot": meas.key_tot,
-            "rim_tot": meas.rim_tot,
-            "key_clipped_pct": meas.key_clipped_pct,
-            "bg_clipped_pct": meas.bg_clipped_pct,
-            "motion_shift_ratio": meas.motion_shift_ratio,
-            "source_format": meas.source_format,
-            "key_side": meas.key_side,
-            "extra_warnings": meas.extra_warnings,
-            "exif": {
-                "iso": meas.exif.iso,
-                "shutter": meas.exif.shutter,
-                "aperture": meas.exif.aperture,
-                "focal_length": meas.exif.focal_length,
-                "model": meas.exif.model,
-            },
-            "exif_shot1": {
-                "iso": meas.exif_shot1.iso,
-                "shutter": meas.exif_shot1.shutter,
-                "aperture": meas.exif_shot1.aperture,
-                "focal_length": meas.exif_shot1.focal_length,
-                "model": meas.exif_shot1.model,
-            } if meas.exif_shot1 else None,
-            "exif_shot2": {
-                "iso": meas.exif_shot2.iso,
-                "shutter": meas.exif_shot2.shutter,
-                "aperture": meas.exif_shot2.aperture,
-                "focal_length": meas.exif_shot2.focal_length,
-                "model": meas.exif_shot2.model,
-            } if meas.exif_shot2 else None,
-        },
+        "is_sandbox": False,
+        "measurement": _meas_to_dict(meas),
+        "decoded_shot1": shot1,
+        "decoded_shot2": shot2,
+        "shift_px": extra["shift_px"],
         "overlay_image": overlay_url,
         "face_zoom_image": zoom_url,
+        "clean_preview_image": extra["clean_preview_image"],
+        "rois": extra["rois"],
     })
 
     res["measurement_id"] = mid
@@ -286,6 +321,8 @@ async def api_analyze(
     res["flash_filename"] = shot2.filename
     res["overlay_image"] = overlay_url
     res["face_zoom_image"] = zoom_url
+    res["clean_preview_image"] = extra["clean_preview_image"]
+    res["rois"] = extra["rois"]
     return res
 
 
@@ -412,19 +449,25 @@ async def api_analyze_single(
         img = decode_bytes(data, file.filename or "single.ARW")
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"图像解码失败：{e}")
-    single_data, overlay_url, zoom_url = extract_single_measurement(img, rim_side=preset.targets_ev.rim_side)
+    single_data, overlay_url, zoom_url, extra = extract_single_measurement(img, rim_side=preset.targets_ev.rim_side)
     res = _build_single_response(single_data, preset)
     mid = f"sgl_{uuid.uuid4().hex[:10]}"
     _cache_put(mid, {
         "kind": "single",
+        "is_sandbox": False,
         "single_data": single_data,
+        "decoded_single": img,
         "overlay_image": overlay_url,
         "face_zoom_image": zoom_url,
+        "clean_preview_image": extra["clean_preview_image"],
+        "rois": extra["rois"],
     })
     res["measurement_id"] = mid
     res["filename"] = img.filename
     res["overlay_image"] = overlay_url
     res["face_zoom_image"] = zoom_url
+    res["clean_preview_image"] = extra["clean_preview_image"]
+    res["rois"] = extra["rois"]
     return res
 
 
@@ -432,11 +475,34 @@ class RecalculateBody(BaseModel):
     measurement_id: str
     preset_name: Optional[str] = None
     preset_override: Optional[dict[str, Any]] = None
+    ignore_rim: bool = False
+
+
+def _measurement_from_dict(m: dict[str, Any]) -> MeasurementInput:
+    return MeasurementInput(
+        bg_amb=m["bg_amb"],
+        shadow_amb=m["shadow_amb"],
+        key_amb=m["key_amb"],
+        rim_amb=m["rim_amb"],
+        bg_tot=m["bg_tot"],
+        shadow_tot=m["shadow_tot"],
+        key_tot=m["key_tot"],
+        rim_tot=m["rim_tot"],
+        exif=ExifInfo(**m["exif"]),
+        exif_shot1=ExifInfo(**m["exif_shot1"]) if m.get("exif_shot1") else None,
+        exif_shot2=ExifInfo(**m["exif_shot2"]) if m.get("exif_shot2") else None,
+        key_clipped_pct=m.get("key_clipped_pct", 0.0),
+        bg_clipped_pct=m.get("bg_clipped_pct", 0.0),
+        motion_shift_ratio=m.get("motion_shift_ratio", 0.0),
+        source_format=m.get("source_format", "RAW"),
+        key_side=m.get("key_side", "left"),
+        extra_warnings=m.get("extra_warnings", []),
+    )
 
 
 @app.post("/api/recalculate")
 def api_recalculate(body: RecalculateBody) -> dict[str, Any]:
-    """切换预设或修改预设滑杆后，毫秒级重跑求解器（不重解 RAW）。"""
+    """切换预设、修改滑杆或开关暂忽略轮廓光后，毫秒级重跑求解器。"""
     cached = _MEASUREMENT_CACHE.get(body.measurement_id)
     if not cached:
         raise HTTPException(status_code=404, detail="测光缓存已失效，请重新导入照片")
@@ -444,31 +510,78 @@ def api_recalculate(body: RecalculateBody) -> dict[str, Any]:
     if cached["kind"] == "single":
         res = _build_single_response(cached["single_data"], preset)
     else:
-        m = cached["measurement"]
-        meas = MeasurementInput(
-            bg_amb=m["bg_amb"],
-            shadow_amb=m["shadow_amb"],
-            key_amb=m["key_amb"],
-            rim_amb=m["rim_amb"],
-            bg_tot=m["bg_tot"],
-            shadow_tot=m["shadow_tot"],
-            key_tot=m["key_tot"],
-            rim_tot=m["rim_tot"],
-            exif=ExifInfo(**m["exif"]),
-            exif_shot1=ExifInfo(**m["exif_shot1"]) if m.get("exif_shot1") else None,
-            exif_shot2=ExifInfo(**m["exif_shot2"]) if m.get("exif_shot2") else None,
-            key_clipped_pct=m.get("key_clipped_pct", 0.0),
-            bg_clipped_pct=m.get("bg_clipped_pct", 0.0),
-            motion_shift_ratio=m.get("motion_shift_ratio", 0.0),
-            source_format=m.get("source_format", "RAW"),
-            key_side=m.get("key_side", "left"),
-            extra_warnings=m.get("extra_warnings", []),
-        )
-        res = solve(meas, preset)
-        res["mode"] = "pair"
+        meas = _measurement_from_dict(cached["measurement"])
+        res = solve(meas, preset, ignore_rim=body.ignore_rim)
+        res["mode"] = "sandbox" if cached.get("is_sandbox") else "pair"
     res["measurement_id"] = body.measurement_id
     res["overlay_image"] = cached["overlay_image"]
     res["face_zoom_image"] = cached["face_zoom_image"]
+    res["clean_preview_image"] = cached.get("clean_preview_image", cached["overlay_image"])
+    res["rois"] = cached.get("rois")
+    return res
+
+
+class ManualRoiBody(BaseModel):
+    measurement_id: str
+    rois: dict[str, dict[str, float]]
+    preset_name: Optional[str] = None
+    preset_override: Optional[dict[str, Any]] = None
+    ignore_rim: bool = False
+
+
+@app.post("/api/recalculate-manual-roi")
+def api_recalculate_manual_roi(body: ManualRoiBody) -> dict[str, Any]:
+    """按用户手动框定的 4 个归一化圆形 ROI 从内存缓存线性图像毫秒重采样并重算。"""
+    cached = _MEASUREMENT_CACHE.get(body.measurement_id)
+    if not cached:
+        raise HTTPException(status_code=404, detail="测光缓存已失效，请重新导入照片")
+    preset = _resolve_preset(body.preset_name, body.preset_override)
+
+    if cached.get("is_sandbox"):
+        meas = _measurement_from_dict(cached["measurement"])
+        res = solve(meas, preset, ignore_rim=body.ignore_rim)
+        res["warnings"].append({
+            "code": "MANUAL_ROI_SANDBOX_DEMO",
+            "level": "info",
+            "title": "沙盒演示模式",
+            "message": "已记录你的手动框定位置；导入真实 RAW 照片时将按 16-bit 线性像素精确重采样。",
+        })
+        cached["rois"] = body.rois
+        res["mode"] = "sandbox"
+    elif cached["kind"] == "single":
+        img = cached.get("decoded_single")
+        if img is None:
+            raise HTTPException(status_code=400, detail="原始解码缓存已回收，请重新选图")
+        s_data, ov_url, zoom_url = resample_single_manual(img, body.rois, key_side=cached["single_data"].get("key_side", "left"))
+        cached["single_data"] = s_data
+        cached["overlay_image"] = ov_url
+        cached["face_zoom_image"] = zoom_url
+        cached["rois"] = body.rois
+        res = _build_single_response(s_data, preset)
+    else:
+        s1 = cached.get("decoded_shot1")
+        s2 = cached.get("decoded_shot2")
+        if s1 is None or s2 is None:
+            raise HTTPException(status_code=400, detail="原始解码缓存已回收，请重新导入两连拍")
+        old_m = cached["measurement"]
+        meas, ov_url, zoom_url = resample_pair_manual(
+            s1, s2, body.rois,
+            shift_px=tuple(cached.get("shift_px", [0, 0])),
+            key_side=old_m.get("key_side", "left"),
+            motion_shift_ratio=old_m.get("motion_shift_ratio", 0.0),
+        )
+        cached["measurement"] = _meas_to_dict(meas)
+        cached["overlay_image"] = ov_url
+        cached["face_zoom_image"] = zoom_url
+        cached["rois"] = body.rois
+        res = solve(meas, preset, ignore_rim=body.ignore_rim)
+        res["mode"] = "pair"
+
+    res["measurement_id"] = body.measurement_id
+    res["overlay_image"] = cached["overlay_image"]
+    res["face_zoom_image"] = cached["face_zoom_image"]
+    res["clean_preview_image"] = cached.get("clean_preview_image", cached["overlay_image"])
+    res["rois"] = cached.get("rois")
     return res
 
 

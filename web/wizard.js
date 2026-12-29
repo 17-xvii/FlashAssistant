@@ -1,11 +1,18 @@
-/* 交互式 5 阶段前期调光任务引导（全预设驱动 + 回退历史栈 + 物理量化计算） */
+/* 交互式 5 阶段前期调光任务引导（v1.2.0）：
+ * - 融入三灯摆位与打法（仅提示位置/角度/高度/光心指向/距离权衡，绝不提柔光箱等附件）
+ * - 主光支持半身/七分/全身景别灯距与「瞄胸口羽化照脸」提示
+ * - 填充支持平视/低机位仰拍切换（低机位上抬约 15°）
+ * - 轮廓支持预设 same_as_key / auto_opposite / left / right + 一键暂忽略轮廓光
+ * - sessionStorage 自动保存防切后台丢进度 + 自动向精调页传入粗调三灯功率
+ */
 window.ShootingWizard = (function () {
   const I = window.Icons;
 
   const STD_APERTURES = [1.8, 2.0, 2.2, 2.5, 2.8, 3.2, 3.5, 4.0];
   const KEY_POWER_PRESETS = [-5, -4, -3, -2, -1]; // 1/32 .. 1/2
-  const MIN_POWER = -7.0; // 1/128
-  const MAX_POWER = 0.0;  // 1/1
+  const MIN_POWER = -7.0;
+  const MAX_POWER = 0.0;
+  const STORAGE_KEY = "flash_assistant_wizard_v120";
 
   let ctx = {
     container: null,
@@ -15,28 +22,50 @@ window.ShootingWizard = (function () {
     onToast: () => {},
   };
 
-  let state = makeInitialState();
+  let state = loadSavedState() || makeInitialState();
   let history = [];
-  let changedKey = ""; // 用于触发变更动画的标识（"shutter" | "iso" | "aperture" | "key" | "fill" | "rim"）
-  let changeNote = ""; // 刚发生的变动提示
-  let completedOnce = false;
+  let changedKey = "";
+  let changeNote = "";
+  let completedOnce = Boolean(state._completedOnce);
 
   function makeInitialState() {
     return {
-      step: 1,                  // 1 背景 | 2 主光 | 3 填充光 | 4 轮廓光 | 5 拍双图上传
-      shootingMode: "standing", // "standing" | "moving"
-      baseAperture: 2.0,        // 用户起手工作光圈（默认 f/2.0，兼顾进光与景深）
-      apertureBumpIdx: 0,       // 亮馆微收步数（最多 +3 个 1/3 档）
-      ladderIdx: 0,             // 提亮阶梯索引
-      bgStatus: "ok",           // "ok" | "dark_redline" | "bright_redline"
-      keyPowerStops: -4.0,      // 默认 1/16 起手
-      fillDistBonus: 0.0,       // 同距 0.0 / 填充远半步 +1.0
-      fillAdjustStops: 0.0,     // 阶段 3 用户点按微调偏移
+      step: 1,
+      shootingMode: "standing", // standing | moving
+      framing: "three_quarter", // half | three_quarter | full
+      cameraAngle: "low",       // eye | low（漫展常低机位仰拍棚顶）
+      baseAperture: 2.0,
+      apertureBumpIdx: 0,
+      ladderIdx: 0,
+      bgStatus: "ok",
+      keyPowerStops: -4.0,      // 1/16
+      fillDistBonus: 0.0,
+      fillAdjustStops: 0.0,
       fillDisabledByUser: false,
-      fillForceOn: false,       // 环境光偏强时若用户手动重开填充光
-      rimHairBonus: 0.0,        // 深色 +0.5 / 常规 0.0 / 白发浅衣 -0.5
-      rimAdjustStops: 0.0,      // 阶段 4 用户点按微调偏移
+      fillForceOn: false,
+      rimHairBonus: 0.0,
+      rimAdjustStops: 0.0,
+      ignoreRim: false,
+      _completedOnce: false,
     };
+  }
+
+  function loadSavedState() {
+    try {
+      const raw = sessionStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const obj = JSON.parse(raw);
+      return Object.assign(makeInitialState(), obj || {});
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function persistState() {
+    try {
+      state._completedOnce = completedOnce;
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (_) {}
   }
 
   function cloneState(s) {
@@ -44,10 +73,7 @@ window.ShootingWizard = (function () {
   }
 
   function pushHistory() {
-    history.push({
-      state: cloneState(state),
-      changeNote,
-    });
+    history.push({ state: cloneState(state), changeNote });
     if (history.length > 40) history.shift();
   }
 
@@ -57,6 +83,7 @@ window.ShootingWizard = (function () {
     state = prev.state;
     changeNote = prev.changeNote || "已回退至上一操作";
     changedKey = "";
+    persistState();
     render();
   }
 
@@ -92,6 +119,13 @@ window.ShootingWizard = (function () {
     return `1/${denom} ${rem > 0 ? "+" : ""}${rem.toFixed(1)}`;
   }
 
+  function formatNearestPowerDenom(stops) {
+    const c = clamp(stops, MIN_POWER, MAX_POWER);
+    const nearestInt = Math.round(c);
+    const denom = Math.round(Math.pow(2, -nearestInt));
+    return `1/${denom}`;
+  }
+
   function formatDeltaStops(d) {
     const r = Math.round(d * 10) / 10;
     if (Math.abs(r) < 0.05) return "持平";
@@ -103,7 +137,7 @@ window.ShootingWizard = (function () {
     if (ev <= -1.2) {
       return {
         levelText: "偏暗压底",
-        cameraHint: "机内测光表低于 -1.3，直方图主峰靠左 1/4，背景明显沉暗、不抢人。",
+        cameraHint: "机内测光表低于 -1.3，直方图主峰靠左 1/4，背景沉暗留结构、人物一眼跳出。",
         meterPct,
       };
     }
@@ -145,7 +179,7 @@ window.ShootingWizard = (function () {
     const shutters = (cam.allowed_shutters || [0.00625, 0.008, 0.01])
       .map((x) => Number(x))
       .filter((x) => x > 0)
-      .sort((a, b) => a - b); // 从快到慢
+      .sort((a, b) => a - b);
     const fallbackAps = Array.isArray(cam.bright_fallback_apertures) ? cam.bright_fallback_apertures : [2.0, 2.2, 2.5];
     const apPool = Array.from(
       new Set(STD_APERTURES.concat(fallbackAps.map((x) => Number(x))).map((x) => Math.round(x * 10) / 10))
@@ -163,17 +197,13 @@ window.ShootingWizard = (function () {
   function pickIsoMilestones(isos) {
     const minIso = isos[0];
     const maxIso = isos[isos.length - 1];
-    // 精选清晰阶梯：避开过碎的 1/3 档连点，但每步严格来自预设 allowed_isos
     const preferred = [160, 200, 320, 400];
     const picked = preferred.filter((v) => v > minIso && v < maxIso && isos.includes(v));
-    if (picked.length === 0) {
-      return isos.filter((v) => v > minIso);
-    }
+    if (picked.length === 0) return isos.filter((v) => v > minIso);
     if (!picked.includes(maxIso)) picked.push(maxIso);
     return picked;
   }
 
-  // 动态构建阶段 1 的背景提亮渐进路径（严格遵守预设红线）
   function buildBrightenLadder(preset, shootingMode) {
     const { isos, shutters } = getSafeCameraLists(preset);
     const minIso = isos[0];
@@ -188,7 +218,6 @@ window.ShootingWizard = (function () {
     ];
 
     if (shootingMode === "standing") {
-      // 站定摆拍：先降 1 格快门吃免费亮度，再升 ISO，最后才降到快门下限
       if (midShutter > fastest + 1e-5) {
         const gain = Math.log2(midShutter / fastest);
         ladder.push({
@@ -219,7 +248,6 @@ window.ShootingWizard = (function () {
         });
       }
     } else {
-      // 走动抓拍：始终锁死最快同步快门，仅沿 ISO 提亮
       for (const nextIso of milestones) {
         const prev = ladder[ladder.length - 1];
         const gain = Math.log2(nextIso / prev.iso);
@@ -231,7 +259,6 @@ window.ShootingWizard = (function () {
         });
       }
     }
-
     return ladder;
   }
 
@@ -240,22 +267,19 @@ window.ShootingWizard = (function () {
     const ladder = buildBrightenLadder(preset, state.shootingMode);
     const safeIdx = clamp(state.ladderIdx, 0, ladder.length - 1);
     const cur = ladder[safeIdx];
-
     const baseIdx = apPool.reduce(
       (bestI, v, i) => (Math.abs(v - state.baseAperture) < Math.abs(apPool[bestI] - state.baseAperture) ? i : bestI),
       0
     );
     const maxBump = Math.min(3, apPool.length - 1 - baseIdx);
     const safeBump = clamp(state.apertureBumpIdx, 0, Math.max(0, maxBump));
-    const curAperture = apPool[baseIdx + safeBump];
-
     return {
       model,
       ladder,
       ladderIdx: safeIdx,
       iso: cur.iso,
       shutter: cur.shutter,
-      aperture: curAperture,
+      aperture: apPool[baseIdx + safeBump],
       canBrighten: safeIdx < ladder.length - 1,
       canStopDownAperture: safeIdx === 0 && safeBump < maxBump,
       maxBump,
@@ -265,7 +289,6 @@ window.ShootingWizard = (function () {
     };
   }
 
-  // 核心物理量化计算器：根据预设目标 EV 直接推导主光预留余量、填充光相对档位、单边轮廓光相对档位
   function computeLightingQuant(preset) {
     const tgt = (preset && preset.targets_ev) || {};
     const stepRound = Number((preset && preset.flash_step_rounding) || 0.1);
@@ -279,7 +302,6 @@ window.ShootingWizard = (function () {
     const rimAbs = tgt.rim_target_abs !== undefined ? Number(tgt.rim_target_abs) : 0.5;
     const rimCeil = tgt.rim_ceiling_ev !== undefined ? Number(tgt.rim_ceiling_ev) : 1.2;
 
-    // 暗馆触红线时背景实际比目标偏暗，估算填充光需补的量相应更大
     const evBgEst = state.bgStatus === "dark_redline" ? evBg - 0.8 : evBg;
     const iAmb = Math.pow(2, evBgEst);
     const iShd = Math.pow(2, evShd);
@@ -310,9 +332,12 @@ window.ShootingWizard = (function () {
     );
     const rimPowerStops = clamp(roundTo(recRimStops + state.rimAdjustStops, stepRound), MIN_POWER, MAX_POWER);
 
-    const sideText = rimSide === "left" ? "左侧单边" : rimSide === "right" ? "右侧单边" : "背光侧单边";
-    const contrastMultiple = Math.pow(2, contrast);
-
+    const sideMap = {
+      same_as_key: "与主光同侧后方",
+      left: "左侧后方",
+      right: "右侧后方",
+      auto_opposite: "背光侧后方",
+    };
     return {
       stepRound,
       evBg,
@@ -322,19 +347,42 @@ window.ShootingWizard = (function () {
       evKeySolo,
       fillReserveEv,
       contrast,
-      contrastMultiple,
+      contrastMultiple: Math.pow(2, contrast),
       fillRecommendOff,
       relFillStops,
       recFillStops,
       fillPowerStops,
       rimMode,
-      rimSideText: sideText,
+      rimSide,
+      rimSideText: sideMap[rimSide] || "背光侧后方",
       rimLift,
       rimAbs,
       rimCeil,
       relRimStops,
       recRimStops,
       rimPowerStops,
+    };
+  }
+
+  function framingGuideInfo(framing) {
+    if (framing === "half") {
+      return {
+        dist: "1.0–1.3m",
+        aim: "高位斜向 90° 往下打，光心对着头顶",
+        why: "半身离得近最柔、最省功率，头胸亮度几乎无衰减。",
+      };
+    }
+    if (framing === "full") {
+      return {
+        dist: "1.8–2.4m",
+        aim: "灯头略放平，瞄准胸口羽化照脸（别怼脸照）",
+        why: "拉远距离 + 瞄胸口羽化，避免上亮下暗、裙摆发黑。",
+      };
+    }
+    return {
+      dist: "1.4–1.8m",
+      aim: "高位斜向 90° 往下打，光心对着头顶 / 额头",
+      why: "兼顾光线柔度与头身过渡均匀，打亮半张脸定出清晰阴影边。",
     };
   }
 
@@ -399,29 +447,19 @@ window.ShootingWizard = (function () {
       )
       .join("");
 
-    const badgeCls = cam.atDarkRedline
+    const badgeCls = cam.atDarkRedline || cam.atBrightRedline
       ? "wiz-delta-badge is-bad"
-      : cam.atBrightRedline
-        ? "wiz-delta-badge is-bad"
-        : changeNote
-          ? "wiz-delta-badge"
-          : "wiz-delta-badge is-ok";
-
+      : changeNote ? "wiz-delta-badge" : "wiz-delta-badge is-ok";
     const badgeText = cam.atDarkRedline
       ? "已达画质红线"
-      : cam.atBrightRedline
-        ? "建议换暗景或加 ND"
-        : changeNote || "起手参数已就绪";
+      : cam.atBrightRedline ? "建议换暗景或加 ND" : changeNote || "起手参数已就绪";
 
     const darkSub = nextEntry
       ? `按红线顺序调至 ISO ${nextEntry.iso} · ${formatShutter(nextEntry.shutter)}`
-      : `已到 ISO ${cam.iso} + ${formatShutter(cam.shutter)} 红线极限，请换更亮灯箱背景或直接进下一步`;
-
+      : `已到 ISO ${cam.iso} + ${formatShutter(cam.shutter)} 红线极限，可直接进下一步`;
     const brightSub = cam.canStopDownAperture
       ? "严禁开扩展 ISO 50，微收 1/3 档光圈压亮"
-      : state.ladderIdx > 0
-        ? "退回上一档更暗的 ISO / 更快快门"
-        : "已达光圈微收上限，建议换较暗背景或加装 ND 镜";
+      : state.ladderIdx > 0 ? "退回上一档更暗的 ISO / 更快快门" : "已达光圈微收上限，建议换较暗背景或加装 ND 镜";
 
     return `
       ${flashBannerHtml(false, "关闭引闪器（纯测场馆环境）", { key: false, fill: false, rim: false })}
@@ -461,7 +499,7 @@ window.ShootingWizard = (function () {
         q.evBg,
         bgInfo,
         "无 HSS 小闪灯打不亮大场馆，只能靠机身参数定背景；定好后整组锁死不动，避免后面调灯耦合跑偏。",
-        `<strong>选景避坑：</strong>优先面向亮展位、灯箱或亮通道；避开仰拍纯黑钢架顶。`
+        `<strong>提醒：</strong>按你实际构图取景（仰拍棚顶也如实入画），尽量避开屏幕直接对着强射灯珠。`
       )}
       <div class="wiz-choices">
         ${choiceBtnHtml("wiz-bg-dark", "太暗了，提亮一档", darkSub, cam.canBrighten ? "is-adjust" : "is-warn", !cam.canBrighten)}
@@ -473,6 +511,7 @@ window.ShootingWizard = (function () {
 
   function renderStep2(preset, cam, q) {
     const keyInfo = describeEvBrightness(q.evKeySolo);
+    const fg = framingGuideInfo(state.framing);
     const chips = KEY_POWER_PRESETS.map(
       (p) =>
         `<button type="button" class="wiz-chip mono${Math.abs(state.keyPowerStops - p) < 0.05 ? " active" : ""}" data-key-preset="${p}">${formatFlashPower(p)}</button>`
@@ -481,18 +520,33 @@ window.ShootingWizard = (function () {
       ? `<strong>量化预留：</strong>预设最终亮颊目标是 <b class="mono">${fmtEV(q.evKey)} EV</b>，因为下一阶段还要加正面填充光（叠加约 <b class="mono">+${q.fillReserveEv.toFixed(2)} EV</b>），所以只开主光时先打到 <b class="mono">${fmtEV(q.evKeySolo)} EV</b> 最精准。`
       : `<strong>量化提示：</strong>环境光已够亮，下一阶段预计不用填充，主光直接打到 <b class="mono">${fmtEV(q.evKey)} EV</b>。`;
 
+    const rimSameNote = q.rimSide === "same_as_key" ? "与轮廓光同侧" : "定出整张脸的阴影侧位置";
+
     return `
-      ${flashBannerHtml(true, "仅开左侧主光（填充、轮廓先关 · M 档）", { key: true, fill: false, rim: false })}
+      ${flashBannerHtml(true, "仅开主光（填充、轮廓先关 · 功率最高 · M 档）", { key: true, fill: false, rim: false })}
       ${lockedStripHtml(cam)}
+      <div class="wiz-pose-card">
+        <div class="wiz-pose-title">主光摆位与打法（定阴影位置 · ${rimSameNote}）</div>
+        <div class="wiz-pose-row"><b>角度高度：</b>${fg.aim}</div>
+        <div class="wiz-pose-row"><b>推荐距离：</b><span class="mono">${fg.dist}</span> — ${fg.why}</div>
+      </div>
       <div class="wiz-hero-card">
         <div class="wiz-hero-top">
-          <span class="wiz-hero-label">记录你当前主光功率（方便软件量化后续两灯）</span>
+          <span class="wiz-hero-label">景别与主光功率（自动带入后续量化计算）</span>
           <span class="wiz-delta-badge${changeNote ? "" : " is-ok"}">${changeNote || "M 档手动功率"}</span>
         </div>
+        <div class="wiz-chip-group">
+          <span class="wiz-chip-label">当前拍摄景别（自动切换灯距与瞄准点）</span>
+          <div class="wiz-chips">
+            <button type="button" class="wiz-chip${state.framing === "half" ? " active" : ""}" data-framing="half">半身/特写</button>
+            <button type="button" class="wiz-chip${state.framing === "three_quarter" ? " active" : ""}" data-framing="three_quarter">七分/坐姿</button>
+            <button type="button" class="wiz-chip${state.framing === "full" ? " active" : ""}" data-framing="full">全身/长裙</button>
+          </div>
+        </div>
         <div class="wiz-power-hero${changedKey === "key" ? " wiz-changed" : ""}">
-          <span class="wiz-param-k">主光（左侧 · 建议距人 1.0–1.5m）</span>
+          <span class="wiz-param-k">主光功率（距人 ${fg.dist} · 打亮半张脸）</span>
           <div class="wiz-power-big mono">${formatFlashPower(state.keyPowerStops)}</div>
-          <div class="wiz-power-sub">灯越近光越柔、越省功率；尽量只照亮受光侧半张脸</div>
+          <div class="wiz-power-sub">功率永远三灯最高；退远 1.4× 需加 +1.0 档功率保持脸部同亮</div>
         </div>
         <div class="wiz-chip-group">
           <span class="wiz-chip-label">快捷设主光起手功率</span>
@@ -503,13 +557,13 @@ window.ShootingWizard = (function () {
         "只开主光亮颊目标",
         q.evKeySolo,
         keyInfo,
-        "先单独钉死高光天花板：让受光侧脸颊透亮但绝不死白，并把最终要加的正面填充光提前留好余量。",
+        "先用主光定出阴影边界并钉死高光上限：让受光半张脸透亮但绝不死白，提前留好填充叠加余量。",
         quantNote
       )}
       <div class="wiz-choices">
-        ${choiceBtnHtml("wiz-key-dark", "主光偏暗，加大 +0.5 档", `功率升至 ${formatFlashPower(state.keyPowerStops + 0.5)}`, "is-adjust", state.keyPowerStops >= MAX_POWER - 0.01)}
-        ${choiceBtnHtml("wiz-key-ok", "亮透且斑马纹零闪烁 → 下一步", "记录当前主光功率，进入阶段 3「正面填充光」", "is-primary")}
-        ${choiceBtnHtml("wiz-key-bright", "高光爆了/斑马纹闪烁，降 -0.5 档", `功率降至 ${formatFlashPower(state.keyPowerStops - 0.5)}`, "is-warn", state.keyPowerStops <= MIN_POWER + 0.01)}
+        ${choiceBtnHtml("wiz-key-dark", "主光偏暗，加大 +0.5 档", `功率升至 ${formatFlashPower(state.keyPowerStops + 0.5)}（或拉近至约 0.84× 距离）`, "is-adjust", state.keyPowerStops >= MAX_POWER - 0.01)}
+        ${choiceBtnHtml("wiz-key-ok", "亮透且斑马纹零闪烁 → 下一步", "记录当前主光功率，进入阶段 3「填充/面光」", "is-primary")}
+        ${choiceBtnHtml("wiz-key-bright", "高光爆了/斑马纹闪烁，降 -0.5 档", `功率降至 ${formatFlashPower(state.keyPowerStops - 0.5)}（或退远至约 1.19× 距离）`, "is-warn", state.keyPowerStops <= MIN_POWER + 0.01)}
       </div>
     `;
   }
@@ -519,28 +573,44 @@ window.ShootingWizard = (function () {
     const fillOn = (!q.fillRecommendOff && !state.fillDisabledByUser) || state.fillForceOn;
     const diffFromKey = fillOn ? q.fillPowerStops - state.keyPowerStops : null;
     const bannerLabel = fillOn
-      ? "主光保持 + 开正面填充光（轮廓先关 · M 档）"
+      ? "主光保持 + 开填充/面光（轮廓先关 · M 档）"
       : "建议关闭填充光（仅主光 + 环境已够亮）";
 
-    const quantHtml = q.fillRecommendOff
-      ? `<strong>量化结论：</strong>场馆环境光（估算 <b class="mono">${fmtEV(q.evBgEst)} EV</b>）已接近或高于暗颊目标 <b class="mono">${fmtEV(q.evShd)} EV</b>。再开填充光会把脸打平，建议关掉填充光或加黑旗负补光。`
-      : `<strong>物理量化公式：</strong>基于你记录的主光 <b class="mono">${formatFlashPower(state.keyPowerStops)}</b>，要卡进暗颊 <b class="mono">${fmtEV(q.evShd)} EV</b>、亮颊 <b class="mono">${fmtEV(q.evKey)} EV</b>（完美光比 <b class="mono">${q.contrast.toFixed(1)} EV ≈ 亮面为暗面 ${q.contrastMultiple.toFixed(1)} 倍亮度</b>），填充光只需比主光低 <b class="mono">${Math.abs(q.relFillStops).toFixed(1)} 档</b>${state.fillDistBonus > 0 ? "（已加远距 +1.0 档补偿）" : ""}。`;
+    const angleTxt = state.cameraAngle === "low"
+      ? "当前低机位仰拍：灯头上抬约 15°，正对脸打"
+      : "平视机位：与眼平或微上抬一点，正对脸打";
+
+    const quantHtml = q.fillRecommendOff && !state.fillForceOn
+      ? `<strong>量化结论：</strong>场馆环境光（估算 <b class="mono">${fmtEV(q.evBgEst)} EV</b>）已接近或高于暗颊目标 <b class="mono">${fmtEV(q.evShd)} EV</b>。建议关掉填充光，避免把阴影彻底消灭打平。`
+      : `<strong>物理量化公式：</strong>基于主光 <b class="mono">${formatFlashPower(state.keyPowerStops)}</b>，要卡进暗颊 <b class="mono">${fmtEV(q.evShd)} EV</b>、亮颊 <b class="mono">${fmtEV(q.evKey)} EV</b>（目标光比 <b class="mono">${q.contrast.toFixed(1)} EV ≈ 亮面为暗面 ${q.contrastMultiple.toFixed(1)} 倍亮度</b>），填充光只需比主光低 <b class="mono">${Math.abs(q.relFillStops).toFixed(1)} 档</b>${state.fillDistBonus > 0 ? "（已加远距 +1.0 档补偿）" : ""}。`;
 
     return `
       ${flashBannerHtml(fillOn, bannerLabel, { key: true, fill: fillOn, rim: false })}
       ${lockedStripHtml(cam)}
+      <div class="wiz-pose-card">
+        <div class="wiz-pose-title">填充（面光）摆位与打法</div>
+        <div class="wiz-pose-row"><b>位置角度：</b>相机右侧 45°（主光对侧前 45°），${angleTxt}</div>
+        <div class="wiz-pose-row"><b>核心目的：</b>打亮阴影但不消灭阴影，保住主光切出的半张脸立体感</div>
+      </div>
       <div class="wiz-hero-card">
         <div class="wiz-hero-top">
-          <span class="wiz-hero-label">正面填充光（轴上补暗面 · 柔和均匀）</span>
+          <span class="wiz-hero-label">填充/面光功率（相对主光自动计算）</span>
           <span class="wiz-delta-badge${changeNote ? "" : " is-ok"}">${changeNote || (fillOn ? `比主光 ${formatDeltaStops(diffFromKey)}` : "已关闭")}</span>
         </div>
+        <div class="wiz-chip-group">
+          <span class="wiz-chip-label">当前拍摄机位高度</span>
+          <div class="wiz-chips">
+            <button type="button" class="wiz-chip${state.cameraAngle === "low" ? " active" : ""}" data-angle="low">低机位仰拍（上抬 15°）</button>
+            <button type="button" class="wiz-chip${state.cameraAngle === "eye" ? " active" : ""}" data-angle="eye">平视机位（与眼平齐）</button>
+          </div>
+        </div>
         <div class="wiz-power-hero${changedKey === "fill" ? " wiz-changed" : ""}">
-          <span class="wiz-param-k">推荐起手功率（相对主光 ${formatFlashPower(state.keyPowerStops)} 自动计算）</span>
+          <span class="wiz-param-k">推荐起手功率（相对主光 ${formatFlashPower(state.keyPowerStops)}）</span>
           <div class="wiz-power-big mono">${fillOn ? formatFlashPower(q.fillPowerStops) : "关闭 OFF"}</div>
           <div class="wiz-power-sub">${fillOn ? `自动算得起手 ${formatFlashPower(q.recFillStops)}${Math.abs(state.fillAdjustStops) >= 0.05 ? ` · 已微调 ${formatDeltaStops(state.fillAdjustStops)}` : ""}` : "仅保留主光 + 场馆环境光自然填充暗面"}</div>
         </div>
         <div class="wiz-chip-group">
-          <span class="wiz-chip-label">填充灯距补偿（平方反比定律：远半步多补 1 档）</span>
+          <span class="wiz-chip-label">填充灯距补偿（远半步亮度减半，需补 +1.0 档）</span>
           <div class="wiz-chips">
             <button type="button" class="wiz-chip${state.fillDistBonus < 0.1 ? " active" : ""}" data-fill-dist="0">与主光差不多远（+0.0）</button>
             <button type="button" class="wiz-chip${state.fillDistBonus > 0.1 ? " active" : ""}" data-fill-dist="1">在相机后方更远（+1.0 档）</button>
@@ -551,13 +621,13 @@ window.ShootingWizard = (function () {
         "暗侧脸颊目标",
         q.evShd,
         shdInfo,
-        "把背光半边脸托干净不死黑，同时保住明显明暗转折与打光痕迹——绝不打平，让后期有立体层次。",
+        "把背光阴影托干净不死黑，同时绝不消灭阴影，保留主光打出的塑形层次。",
         quantHtml
       )}
       <div class="wiz-choices">
         ${choiceBtnHtml("wiz-fill-dark", "暗面太黑/脏，加大填充 +0.3 档", fillOn ? `调至 ${formatFlashPower(q.fillPowerStops + 0.3)}` : "重新打开填充光", "is-adjust", fillOn && q.fillPowerStops >= MAX_POWER - 0.01)}
-        ${choiceBtnHtml("wiz-fill-ok", "暗面干净且有立体层次 → 下一步", "进入阶段 4「单边轮廓光」", "is-primary")}
-        ${choiceBtnHtml("wiz-fill-flat", "脸太平/没打光痕迹，压暗 -0.3 档", fillOn ? `调至 ${formatFlashPower(q.fillPowerStops - 0.3)}` : "已关闭填充光，可点「下一步」", "", !fillOn || q.fillPowerStops <= MIN_POWER + 0.01)}
+        ${choiceBtnHtml("wiz-fill-ok", "暗面干净且保留阴影层次 → 下一步", "进入阶段 4「轮廓光」", "is-primary")}
+        ${choiceBtnHtml("wiz-fill-flat", "阴影快没了/脸太平，压暗 -0.3 档", fillOn ? `调至 ${formatFlashPower(q.fillPowerStops - 0.3)}` : "已关闭填充光，可点「下一步」", "", !fillOn || q.fillPowerStops <= MIN_POWER + 0.01)}
       </div>
     `;
   }
@@ -568,18 +638,23 @@ window.ShootingWizard = (function () {
     const rimModeText = q.rimMode === "relative_lift"
       ? `同区提亮比 +${q.rimLift.toFixed(1)} EV（上限 ${fmtEV(q.rimCeil)} EV）`
       : `绝对目标 ${fmtEV(q.rimAbs)} EV`;
-    const quantHtml = `<strong>单边轮廓量化（${q.rimSideText}）：</strong>当前预设采用「${rimModeText}」，基于主光 <b class="mono">${formatFlashPower(state.keyPowerStops)}</b> 算得起手比主光 <b class="mono">${formatDeltaStops(q.relRimStops)}</b>（已叠加发色补偿 <b class="mono">${formatDeltaStops(state.rimHairBonus)}</b>）。只勾一侧肩颈发丝边缘，不打两边全轮廓。`;
+    const quantHtml = `<strong>单边轮廓量化（${q.rimSideText}）：</strong>当前预设采用「${rimModeText}」，基于主光 <b class="mono">${formatFlashPower(state.keyPowerStops)}</b> 算得起手比主光 <b class="mono">${formatDeltaStops(q.relRimStops)}</b>（已叠加发色补偿 <b class="mono">${formatDeltaStops(state.rimHairBonus)}</b>）。`;
 
     return `
       ${flashBannerHtml(true, `三灯全开 · 加${q.rimSideText}轮廓光（M 档）`, { key: true, fill: (!q.fillRecommendOff && !state.fillDisabledByUser) || state.fillForceOn, rim: true })}
       ${lockedStripHtml(cam)}
+      <div class="wiz-pose-card">
+        <div class="wiz-pose-title">轮廓光摆位与打法</div>
+        <div class="wiz-pose-row"><b>位置距离：</b>放在<b>${q.rimSideText}</b>，<b>远离模特</b>（防止光溢出到脸上）</div>
+        <div class="wiz-pose-row"><b>核心目的：</b>单边勾出耳尖/发丝/肩线，与暗棚顶背景自然剥离</div>
+      </div>
       <div class="wiz-hero-card">
         <div class="wiz-hero-top">
-          <span class="wiz-hero-label">轮廓光（${q.rimSideText} · 柔和分离发丝肩线）</span>
+          <span class="wiz-hero-label">轮廓光功率（自动关联主光与预设）</span>
           <span class="wiz-delta-badge${changeNote ? "" : " is-ok"}">${changeNote || `比主光 ${formatDeltaStops(q.rimPowerStops - state.keyPowerStops)}`}</span>
         </div>
         <div class="wiz-power-hero${changedKey === "rim" ? " wiz-changed" : ""}">
-          <span class="wiz-param-k">推荐起手功率（自动关联主光与预设）</span>
+          <span class="wiz-param-k">推荐起手功率（远离模特勾边）</span>
           <div class="wiz-power-big mono">${formatFlashPower(q.rimPowerStops)}</div>
           <div class="wiz-power-sub">自动算得起手 ${formatFlashPower(q.recRimStops)}${Math.abs(state.rimAdjustStops) >= 0.05 ? ` · 已微调 ${formatDeltaStops(state.rimAdjustStops)}` : ""}</div>
         </div>
@@ -596,13 +671,14 @@ window.ShootingWizard = (function () {
         "单边轮廓光目标",
         targetDisplayEv,
         rimInfo,
-        "把 Coser 发丝与深色服饰从背景剥离出呼吸感；力度温和略低于主光，避免抢脸或白发炸成死白。",
+        "温和勾边即可，不要盖过主光；如果现场没打上或歪了，点下方按钮本轮先忽略，不影响测主光与填充。",
         quantHtml
       )}
       <div class="wiz-choices">
         ${choiceBtnHtml("wiz-rim-dark", "边太弱/和背景糊在一起，+0.5 档", `调至 ${formatFlashPower(q.rimPowerStops + 0.5)}`, "is-adjust", q.rimPowerStops >= MAX_POWER - 0.01)}
         ${choiceBtnHtml("wiz-rim-ok", "相机里整体大差不差 → 去拍双图精调", "进入阶段 5「同机位两连拍上传」", "is-primary")}
         ${choiceBtnHtml("wiz-rim-bright", "发丝边缘发白过爆，-0.5 档", `调至 ${formatFlashPower(q.rimPowerStops - 0.5)}`, "is-warn", q.rimPowerStops <= MIN_POWER + 0.01)}
+        ${choiceBtnHtml("wiz-rim-skip", "本轮暂不打 / 忽略轮廓光 → 下一步", "先精准调好机身 + 主光 + 填充，结果页自动跳过轮廓报警", "")}
       </div>
     `;
   }
@@ -610,19 +686,20 @@ window.ShootingWizard = (function () {
   function renderStep5(preset, cam, q) {
     const fillOn = (!q.fillRecommendOff && !state.fillDisabledByUser) || state.fillForceOn;
     const fillStr = fillOn ? formatFlashPower(q.fillPowerStops) : "关闭 OFF";
+    const rimStr = state.ignoreRim ? "本轮暂忽略" : formatFlashPower(q.rimPowerStops);
     return `
-      ${flashBannerHtml(true, "粗调完成！参数与灯位原地锁死不动", { key: true, fill: fillOn, rim: true })}
+      ${flashBannerHtml(true, "粗调完成！参数与灯位原地锁死不动", { key: true, fill: fillOn, rim: !state.ignoreRim })}
       <div class="wiz-hero-card">
         <div class="wiz-hero-top">
-          <span class="wiz-hero-label">本轮粗调参数记录（可带入导入页核对）</span>
+          <span class="wiz-hero-label">本轮粗调参数记录（已自动带入精调算分母）</span>
           <span class="wiz-delta-badge is-ok">准备精调</span>
         </div>
         <div class="wiz-summary-grid">
           <div class="wiz-sum-cell"><div class="wiz-sum-k">机身参数（M 档）</div><div class="wiz-sum-v mono">ISO ${cam.iso} · ${formatShutter(cam.shutter)} · f/${cam.aperture.toFixed(1)}</div></div>
           <div class="wiz-sum-cell"><div class="wiz-sum-k">目标光比 / 亮颊</div><div class="wiz-sum-v mono">${q.contrast.toFixed(1)} EV · ${fmtEV(q.evKey)} EV</div></div>
-          <div class="wiz-sum-cell"><div class="wiz-sum-k">主光（左侧）</div><div class="wiz-sum-v mono">${formatFlashPower(state.keyPowerStops)}</div></div>
-          <div class="wiz-sum-cell"><div class="wiz-sum-k">填充光（正面）</div><div class="wiz-sum-v mono">${fillStr}</div></div>
-          <div class="wiz-sum-cell"><div class="wiz-sum-k">轮廓光（${q.rimSideText}）</div><div class="wiz-sum-v mono">${formatFlashPower(q.rimPowerStops)}</div></div>
+          <div class="wiz-sum-cell"><div class="wiz-sum-k">主光（斜 90° 高位）</div><div class="wiz-sum-v mono">${formatFlashPower(state.keyPowerStops)}</div></div>
+          <div class="wiz-sum-cell"><div class="wiz-sum-k">填充光（右前 45°）</div><div class="wiz-sum-v mono">${fillStr}</div></div>
+          <div class="wiz-sum-cell"><div class="wiz-sum-k">轮廓光（${q.rimSideText}）</div><div class="wiz-sum-v mono">${rimStr}</div></div>
           <div class="wiz-sum-cell"><div class="wiz-sum-k">场馆背景目标</div><div class="wiz-sum-v mono">${fmtEV(q.evBg)} EV</div></div>
         </div>
       </div>
@@ -634,15 +711,15 @@ window.ShootingWizard = (function () {
         <div class="guide-steps" style="margin-top:4px">
           <div class="guide-step">
             <span class="guide-num mono">1</span>
-            <div><b>关引闪器</b>拍第 1 张（纯环境基准）<div class="guide-sub">Coser 原地站定、机身参数和三盏灯位置完全不动</div></div>
+            <div><b>关引闪器</b>拍第 1 张（纯环境基准）<div class="guide-sub">Coser 原地站定、机身参数和灯位完全不动</div></div>
           </div>
           <div class="guide-step">
             <span class="guide-num mono">2</span>
-            <div><b>开引闪器</b>原地再拍第 2 张（三灯全开）<div class="guide-sub">安卓手机用 Type-C OTG 读卡器直选两张 .ARW 原图</div></div>
+            <div><b>开引闪器</b>原地再拍第 2 张（开灯合成）<div class="guide-sub">安卓手机用 Type-C OTG 读卡器直选两张 .ARW 原图</div></div>
           </div>
         </div>
         <div class="wiz-quant-box">
-          <strong>接下来交给软件：</strong>确定性线性物理求解器会把肉眼抓不准的 0.1–0.5 档偏差和多灯叠加耦合精确算出来，1 次微调直接卡死目标光比。
+          <strong>接下来交给软件：</strong>确定性物理求解器会把细微偏差和多灯耦合精确算出，并自动把功率换算到分母档位（如果不准还可以点图下「手动框定」拉 4 个圆圈重算）。
         </div>
       </div>
     `;
@@ -651,7 +728,7 @@ window.ShootingWizard = (function () {
   function bindStepEvents(preset, cam, q) {
     const c = ctx.container;
     const skipBtn = c.querySelector("#wiz-skip");
-    if (skipBtn) skipBtn.addEventListener("click", () => ctx.onGoImport(false));
+    if (skipBtn) skipBtn.addEventListener("click", () => ctx.onGoImport(false, { ignoreRim: Boolean(state.ignoreRim) }));
 
     // Step 1
     c.querySelectorAll("[data-mode]").forEach((btn) => {
@@ -664,6 +741,7 @@ window.ShootingWizard = (function () {
         state.bgStatus = "ok";
         changedKey = "shutter";
         changeNote = mode === "moving" ? "抓拍模式：已锁死最快同步快门" : "站定模式：允许按顺序微降快门";
+        persistState();
         render();
       });
     });
@@ -678,6 +756,7 @@ window.ShootingWizard = (function () {
         state.bgStatus = "ok";
         changedKey = "aperture";
         changeNote = `工作光圈已设为 f/${ap.toFixed(1)}`;
+        persistState();
         render();
       });
     });
@@ -692,6 +771,7 @@ window.ShootingWizard = (function () {
         changedKey = nxt.changed || "iso";
         changeNote = nxt.note;
         state.bgStatus = state.ladderIdx >= cam.ladder.length - 1 ? "dark_redline" : "ok";
+        persistState();
         render();
       });
     }
@@ -707,14 +787,15 @@ window.ShootingWizard = (function () {
           changedKey = curEntry.iso !== prevEntry.iso ? "iso" : "shutter";
           changeNote = `已压暗 1 步至 ISO ${curEntry.iso} · ${formatShutter(curEntry.shutter)}`;
           state.bgStatus = "ok";
+          persistState();
           render();
         } else if (cam.canStopDownAperture) {
           pushHistory();
           state.apertureBumpIdx += 1;
           changedKey = "aperture";
-          const nextAp = getCurrentCamera(preset).aperture;
-          changeNote = `亮馆禁 ISO 50，微收光圈至 f/${nextAp.toFixed(1)}`;
+          changeNote = `亮馆禁 ISO 50，微收光圈至 f/${getCurrentCamera(preset).aperture.toFixed(1)}`;
           state.bgStatus = state.apertureBumpIdx >= cam.maxBump ? "bright_redline" : "ok";
+          persistState();
           render();
         }
       });
@@ -727,11 +808,25 @@ window.ShootingWizard = (function () {
         state.step = 2;
         changedKey = "key";
         changeNote = "机身已锁死，开始调主光";
+        persistState();
         render();
       });
     }
 
     // Step 2
+    c.querySelectorAll("[data-framing]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const f = btn.getAttribute("data-framing");
+        if (f === state.framing) return;
+        pushHistory();
+        state.framing = f;
+        changedKey = "key";
+        changeNote = f === "full" ? "全身景别：建议退远瞄胸口羽化照脸" : f === "half" ? "半身景别：拉近更柔省功率" : "七分景别：柔度与均匀平衡";
+        persistState();
+        render();
+      });
+    });
+
     c.querySelectorAll("[data-key-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const val = Number(btn.getAttribute("data-key-preset"));
@@ -740,6 +835,7 @@ window.ShootingWizard = (function () {
         state.keyPowerStops = val;
         changedKey = "key";
         changeNote = `主光已设为 ${formatFlashPower(val)}`;
+        persistState();
         render();
       });
     });
@@ -752,6 +848,7 @@ window.ShootingWizard = (function () {
         state.keyPowerStops = clamp(Math.round((state.keyPowerStops + 0.5) * 10) / 10, MIN_POWER, MAX_POWER);
         changedKey = "key";
         changeNote = `主光加大 +0.5 档 → ${formatFlashPower(state.keyPowerStops)}`;
+        persistState();
         render();
       });
     }
@@ -764,6 +861,7 @@ window.ShootingWizard = (function () {
         state.keyPowerStops = clamp(Math.round((state.keyPowerStops - 0.5) * 10) / 10, MIN_POWER, MAX_POWER);
         changedKey = "key";
         changeNote = `主光降 -0.5 档防死白 → ${formatFlashPower(state.keyPowerStops)}`;
+        persistState();
         render();
       });
     }
@@ -775,11 +873,24 @@ window.ShootingWizard = (function () {
         state.step = 3;
         changedKey = "fill";
         changeNote = "已按主光量化计算填充起手";
+        persistState();
         render();
       });
     }
 
     // Step 3
+    c.querySelectorAll("[data-angle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ang = btn.getAttribute("data-angle");
+        if (ang === state.cameraAngle) return;
+        pushHistory();
+        state.cameraAngle = ang;
+        changeNote = ang === "low" ? "低机位：灯头上抬约 15° 对脸打" : "平视机位：与眼平对脸打";
+        persistState();
+        render();
+      });
+    });
+
     c.querySelectorAll("[data-fill-dist]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const bonus = Number(btn.getAttribute("data-fill-dist"));
@@ -789,6 +900,7 @@ window.ShootingWizard = (function () {
         state.fillAdjustStops = 0.0;
         changedKey = "fill";
         changeNote = bonus > 0 ? "已叠加远距补偿 +1.0 档" : "已按同距基准重新量化";
+        persistState();
         render();
       });
     });
@@ -804,6 +916,7 @@ window.ShootingWizard = (function () {
         state.fillAdjustStops = Math.round((state.fillAdjustStops + 0.3) * 10) / 10;
         changedKey = "fill";
         changeNote = "填充光加大 +0.3 档";
+        persistState();
         render();
       });
     }
@@ -814,7 +927,8 @@ window.ShootingWizard = (function () {
         pushHistory();
         state.fillAdjustStops = Math.round((state.fillAdjustStops - 0.3) * 10) / 10;
         changedKey = "fill";
-        changeNote = "填充光压暗 -0.3 档以保立体";
+        changeNote = "填充光压暗 -0.3 档保立体";
+        persistState();
         render();
       });
     }
@@ -826,6 +940,7 @@ window.ShootingWizard = (function () {
         state.step = 4;
         changedKey = "rim";
         changeNote = "已按主光量化计算单边轮廓起手";
+        persistState();
         render();
       });
     }
@@ -840,6 +955,7 @@ window.ShootingWizard = (function () {
         state.rimAdjustStops = 0.0;
         changedKey = "rim";
         changeNote = bonus > 0 ? "深色发衣已加 +0.5 档" : bonus < 0 ? "白发浅衣已减 -0.5 档" : "已恢复常规发色基准";
+        persistState();
         render();
       });
     });
@@ -852,6 +968,7 @@ window.ShootingWizard = (function () {
         state.rimAdjustStops = Math.round((state.rimAdjustStops + 0.5) * 10) / 10;
         changedKey = "rim";
         changeNote = "轮廓光加大 +0.5 档";
+        persistState();
         render();
       });
     }
@@ -864,6 +981,7 @@ window.ShootingWizard = (function () {
         state.rimAdjustStops = Math.round((state.rimAdjustStops - 0.5) * 10) / 10;
         changedKey = "rim";
         changeNote = "轮廓光降 -0.5 档防发丝死白";
+        persistState();
         render();
       });
     }
@@ -873,9 +991,25 @@ window.ShootingWizard = (function () {
       rimOk.addEventListener("click", () => {
         pushHistory();
         completedOnce = true;
+        state.ignoreRim = false;
         state.step = 5;
         changedKey = "";
         changeNote = "";
+        persistState();
+        render();
+      });
+    }
+
+    const rimSkip = c.querySelector("#wiz-rim-skip");
+    if (rimSkip) {
+      rimSkip.addEventListener("click", () => {
+        pushHistory();
+        completedOnce = true;
+        state.ignoreRim = true;
+        state.step = 5;
+        changedKey = "";
+        changeNote = "";
+        persistState();
         render();
       });
     }
@@ -893,7 +1027,6 @@ window.ShootingWizard = (function () {
 
     const backEl = ctx.bottomBar.querySelector("#wiz-btn-back");
     if (backEl) backEl.addEventListener("click", goBack);
-
     const resetEl = ctx.bottomBar.querySelector("#wiz-btn-reset");
     if (resetEl) {
       resetEl.addEventListener("click", () => {
@@ -901,12 +1034,12 @@ window.ShootingWizard = (function () {
         ctx.onToast("已重置回阶段 1 起手参数");
       });
     }
-
     const uploadEl = ctx.bottomBar.querySelector("#wiz-btn-upload");
     if (uploadEl) {
       uploadEl.addEventListener("click", () => {
         completedOnce = true;
-        ctx.onGoImport(true);
+        persistState();
+        ctx.onGoImport(true, { ignoreRim: Boolean(state.ignoreRim) });
       });
     }
   }
@@ -920,9 +1053,9 @@ window.ShootingWizard = (function () {
 
     const titles = {
       1: "关闪定背景（按红线渐进调档）",
-      2: "只开左侧主光（钉高光并留余量）",
-      3: "开正面填充光（量化完美光比）",
-      4: `加${q.rimSideText}轮廓光（温和分离）`,
+      2: "只开主光（定阴影并留余量）",
+      3: "开填充/面光（右前 45° 量化光比）",
+      4: `加轮廓光（${q.rimSideText}勾边）`,
       5: "粗调完成 · 原地拍两连拍上传",
     };
 
@@ -957,7 +1090,25 @@ window.ShootingWizard = (function () {
     history = [];
     changedKey = "";
     changeNote = "";
+    completedOnce = false;
+    try { sessionStorage.removeItem(STORAGE_KEY); } catch (_) {}
     render();
+  }
+
+  function hasPowers() {
+    return completedOnce || state.step >= 3;
+  }
+
+  function getPowers() {
+    const preset = ctx.getPreset();
+    if (!preset) return { key: "", fill: "", rim: "" };
+    const q = computeLightingQuant(preset);
+    const fillOn = (!q.fillRecommendOff && !state.fillDisabledByUser) || state.fillForceOn;
+    return {
+      key: formatNearestPowerDenom(state.keyPowerStops),
+      fill: fillOn ? formatNearestPowerDenom(q.fillPowerStops) : "",
+      rim: state.ignoreRim ? "" : formatNearestPowerDenom(q.rimPowerStops),
+    };
   }
 
   function getSummary() {
@@ -969,7 +1120,8 @@ window.ShootingWizard = (function () {
     const fillOn = (!q.fillRecommendOff && !state.fillDisabledByUser) || state.fillForceOn;
     return {
       completed: completedOnce,
-      text: `本轮粗调参考：ISO ${cam.iso} · ${formatShutter(cam.shutter)} · f/${cam.aperture.toFixed(1)} ｜ 主 ${formatFlashPower(state.keyPowerStops)} · 填 ${fillOn ? formatFlashPower(q.fillPowerStops) : "关"} · 廓 ${formatFlashPower(q.rimPowerStops)}`,
+      ignoreRim: Boolean(state.ignoreRim),
+      text: `本轮粗调参考：ISO ${cam.iso} · ${formatShutter(cam.shutter)} · f/${cam.aperture.toFixed(1)} ｜ 主 ${formatFlashPower(state.keyPowerStops)} · 填 ${fillOn ? formatFlashPower(q.fillPowerStops) : "关"} · 廓 ${state.ignoreRim ? "暂忽略" : formatFlashPower(q.rimPowerStops)}`,
     };
   }
 
@@ -978,5 +1130,5 @@ window.ShootingWizard = (function () {
     render();
   }
 
-  return { init, render, reset, getSummary };
+  return { init, render, reset, getSummary, getPowers, hasPowers };
 })();

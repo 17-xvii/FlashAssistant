@@ -137,18 +137,6 @@ def decode_bytes(data: bytes, filename: str, max_work_side: int = 2400) -> Decod
                 output_color=rawpy.ColorSpace.sRGB,
                 highlight_mode=rawpy.HighlightMode.Clip,
             )
-            # 试图提取内嵌预览作高质量视觉检测底图（仅用于定位/显示，不用于测光！）
-            preview_rgb: Optional[np.ndarray] = None
-            try:
-                thumb = raw.extract_thumb()
-                if thumb.format == rawpy.ThumbFormat.JPEG:
-                    im_emb = ImageOps.exif_transpose(Image.open(BytesIO(thumb.data))).convert("RGB")
-                    rh, rw = rgb_def16.shape[:2]
-                    if (im_emb.size[0] > im_emb.size[1]) != (rw > rh):
-                        im_emb = im_emb.rotate(90, expand=True)
-                    preview_rgb = np.asarray(im_emb, dtype=np.uint8)
-            except Exception:
-                preview_rgb = None
 
         # 下采样至工作尺寸加速视觉与线性计算（保留极高空间精度）
         rgb_def = rgb_def16.astype(np.float32) / 65535.0
@@ -171,11 +159,8 @@ def decode_bytes(data: bytes, filename: str, max_work_side: int = 2400) -> Decod
         rgb_norm = rgb_cwl_lin / anchor
         Y_norm = luma(rgb_norm)
 
-        if preview_rgb is not None:
-            prev_resized = cv2.resize(preview_rgb, (nw, nh), interpolation=cv2.INTER_AREA)
-            preview_bgr = cv2.cvtColor(prev_resized, cv2.COLOR_RGB2BGR)
-        else:
-            preview_bgr = cv2.cvtColor(_linear_to_srgb_u8(rgb_cwl_lin), cv2.COLOR_RGB2BGR)
+        # 始终由线性解码同源生成检测底图，与 Y_lin_norm 1:1 像素对齐，彻底杜绝内嵌缩略图旋转错位
+        preview_bgr = cv2.cvtColor(_linear_to_srgb_u8(rgb_cwl_lin), cv2.COLOR_RGB2BGR)
 
         return DecodedImage(
             filename=filename,

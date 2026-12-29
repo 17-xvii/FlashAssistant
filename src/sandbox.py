@@ -157,6 +157,36 @@ def _ev_to_gray(ev: float) -> int:
     return int(round(np.clip(s, 0.0, 1.0) * 255))
 
 
+def default_sandbox_rois() -> dict[str, dict[str, float]]:
+    return {
+        "bg": {"x": 0.50, "y": 0.11, "r": 0.10},
+        "key": {"x": 0.43, "y": 0.37, "r": 0.05},
+        "shadow": {"x": 0.57, "y": 0.37, "r": 0.05},
+        "rim": {"x": 0.72, "y": 0.30, "r": 0.055},
+    }
+
+
+def render_sandbox_clean(scenario_id: str) -> str:
+    """生成无叠加框的沙盒示意底图供手动框定演示。"""
+    m = SANDBOX_SCENARIOS[scenario_id]["meas"]
+    w, h = 640, 820
+    bg_g = _ev_to_gray(np.log2(max(m["bg_amb"], 1e-6)))
+    img = np.full((h, w, 3), (bg_g, bg_g, bg_g), dtype=np.uint8)
+    grid_col = (min(255, bg_g + 16), min(255, bg_g + 16), min(255, bg_g + 16))
+    for y in range(60, h, 80):
+        cv2.line(img, (0, y), (w, y), grid_col, 1)
+    rim_g = _ev_to_gray(np.log2(max(m["rim_tot"], 1e-6)))
+    body_g = _ev_to_gray(np.log2(max(m["shadow_tot"], 1e-6)))
+    key_g = _ev_to_gray(np.log2(max(m["key_tot"], 1e-6)))
+    cv2.ellipse(img, (320, 440), (165, 290), 0, 0, 360, (rim_g, rim_g, rim_g), -1)
+    cv2.ellipse(img, (320, 560), (130, 190), 0, 0, 360, (max(0, body_g - 20), max(0, body_g - 20), max(0, body_g - 20)), -1)
+    cv2.ellipse(img, (320, 300), (96, 122), 0, 90, 270, (key_g, key_g, key_g), -1)
+    cv2.ellipse(img, (320, 300), (96, 122), 0, -90, 90, (body_g, body_g, body_g), -1)
+    cv2.putText(img, "SANDBOX SCHEMATIC", (24, h - 22), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (160, 165, 175), 1, cv2.LINE_AA)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii") if ok else ""
+
+
 def render_sandbox_preview(scenario_id: str) -> str:
     """生成轻量清晰的 4 区域示意叠加图（Data URL），对齐 UI 设计令牌配色。"""
     m = SANDBOX_SCENARIOS[scenario_id]["meas"]
@@ -199,14 +229,18 @@ def render_sandbox_preview(scenario_id: str) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii") if ok else ""
 
 
-def run_sandbox(scenario_id: str, preset: PresetConfig) -> dict[str, Any]:
+def run_sandbox(scenario_id: str, preset: PresetConfig, ignore_rim: bool = False) -> dict[str, Any]:
     meas = build_measurement(scenario_id)
-    res = solve(meas, preset)
+    res = solve(meas, preset, ignore_rim=ignore_rim)
     preview = render_sandbox_preview(scenario_id)
+    clean_prev = render_sandbox_clean(scenario_id)
+    rois = default_sandbox_rois()
     res["scenario_id"] = scenario_id
     res["scenario_title"] = SANDBOX_SCENARIOS[scenario_id]["title"]
     res["overlay_image"] = preview
     res["face_zoom_image"] = preview
+    res["clean_preview_image"] = clean_prev
+    res["rois"] = rois
     res["measurement"] = {
         "bg_amb": meas.bg_amb,
         "shadow_amb": meas.shadow_amb,

@@ -101,6 +101,13 @@ object LightingSolver {
         return if (abs(rem) < 0.05) "$s → 1/$nearestD" else "$s → 1/$nearestD %+.1f".format(rem)
     }
 
+    fun formatDistanceHint(deltaEv: Double): String {
+        if (abs(deltaEv) < 0.3) return ""
+        val ratio = 2.0.pow(-deltaEv / 2.0)
+        return if (deltaEv > 0) "或拉近至约 %.2f× 距离（更柔，半身适用）".format(ratio)
+        else "或退远至约 %.2f× 距离（全身更均匀）".format(ratio)
+    }
+
     private fun checkExifMismatch(s1: ExifInfo?, s2: ExifInfo?): String? {
         if (s1 == null || s2 == null) return null
         val diffs = mutableListOf<String>()
@@ -123,7 +130,7 @@ object LightingSolver {
         return merged.subList(idx, minOf(merged.size, idx + 4))
     }
 
-    fun solve(meas: MeasurementInput, preset: JSONObject): JSONObject {
+    fun solve(meas: MeasurementInput, preset: JSONObject, ignoreRim: Boolean = false): JSONObject {
         val warnings = meas.extraWarnings.toMutableList()
         val cam = preset.optJSONObject("camera_profile") ?: JSONObject()
         val tgt = preset.optJSONObject("targets_ev") ?: JSONObject()
@@ -412,43 +419,48 @@ object LightingSolver {
         var rimCmd = 0.0
         var rimNote = ""
         val iRimAmbNew = iRimAmb * kAmb
-        val iRimTarget = if (rimMode == "relative_lift") {
-            val ideal = iRimAmbNew * toIntensity(rimLiftTarget)
-            val cap = toIntensity(rimCeiling)
-            if (ideal > cap) {
-                warnings.add(
-                    WarningItem(
-                        "RIM_CEILING_CLAMPED", "info", "轮廓防过曝保护",
-                        "按提亮比计算会超过防过曝天花板 %+.1f EV（常见于白/浅发），已自动钳位至天花板。".format(rimCeiling)
+        if (ignoreRim) {
+            rimStatus = "ignored"
+            rimNote = "已暂忽略轮廓光"
+        } else {
+            val iRimTarget = if (rimMode == "relative_lift") {
+                val ideal = iRimAmbNew * toIntensity(rimLiftTarget)
+                val cap = toIntensity(rimCeiling)
+                if (ideal > cap) {
+                    warnings.add(
+                        WarningItem(
+                            "RIM_CEILING_CLAMPED", "info", "轮廓防过曝保护",
+                            "按提亮比计算会超过防过曝天花板 %+.1f EV（常见于白/浅发），已自动钳位至天花板。".format(rimCeiling)
+                        )
                     )
-                )
-                cap
-            } else ideal
-        } else toIntensity(rimTargetAbs)
+                    cap
+                } else ideal
+            } else toIntensity(rimTargetAbs)
 
-        val iRimReq = iRimTarget - iRimAmbNew
-        when {
-            iRimReq <= 0.0 -> {
-                rimStatus = "overfill"
-                rimNote = "关闭轮廓光（边缘环境已达标）"
-                warnings.add(
-                    WarningItem(
-                        "AMBIENT_OVERFILLS_RIM", "info", "轮廓区环境已够亮",
-                        "边缘环境光已达到目标亮度，建议关闭轮廓光避免发丝/肩部过曝。"
+            val iRimReq = iRimTarget - iRimAmbNew
+            when {
+                iRimReq <= 0.0 -> {
+                    rimStatus = "overfill"
+                    rimNote = "关闭轮廓光（边缘环境已达标）"
+                    warnings.add(
+                        WarningItem(
+                            "AMBIENT_OVERFILLS_RIM", "info", "轮廓区环境已够亮",
+                            "边缘环境光已达到目标亮度，建议关闭轮廓光避免发丝/肩部过曝。"
+                        )
                     )
-                )
-            }
-            iRim < max(0.1 * iRimAmb, 1e-5) -> {
-                rimStatus = "weak"
-                rimNote = "未检测到有效闪光增量"
-                warnings.add(
-                    WarningItem(
-                        "FLASH_SIGNAL_TOO_WEAK", "bad", "轮廓光信号过弱",
-                        "未检测到有效轮廓光增量，请检查轮廓灯是否正常引闪，并先调至 1/16 功率重测。"
+                }
+                iRim < max(0.1 * iRimAmb, 1e-5) -> {
+                    rimStatus = "weak"
+                    rimNote = "未检测到有效闪光增量"
+                    warnings.add(
+                        WarningItem(
+                            "FLASH_SIGNAL_TOO_WEAK", "bad", "轮廓光信号过弱",
+                            "未检测到有效轮廓光增量，请检查轮廓灯是否正常引闪，或点右上「暂忽略轮廓光」。"
+                        )
                     )
-                )
+                }
+                else -> rimCmd = roundStep(log2(iRimReq / (iRim * kFlash)), step)
             }
-            else -> rimCmd = roundStep(log2(iRimReq / (iRim * kFlash)), step)
         }
 
         // 6. 执行清单排序（机身第 1，三灯按 |ΔEV| 降序）
@@ -488,6 +500,9 @@ object LightingSolver {
             "far_right" -> "右侧"
             "front_on_axis" -> "正面"
             "back_side" -> "侧后"
+            "side_90_high" -> "侧向高位"
+            "camera_right_45_eye" -> "右前 45°"
+            "back_same_side_far" -> "同侧后方"
             else -> ""
         }
 
@@ -528,17 +543,18 @@ object LightingSolver {
                             .put("delta_ev", if (isKeep) 0.0 else deltaCmd)
                             .put("severity", sev).put("severity_label", sevLbl)
                             .put("power_hint", if (isKeep) "" else formatPowerHint(curPow, deltaCmd))
+                            .put("distance_hint", if (isKeep) "" else formatDistanceHint(deltaCmd))
                             .put("is_keep", isKeep)
                     )
                 }
             }
         }
 
-        val lightItems = listOf(
-            buildLight("key", "主光", keyStatus, keyCmd, keyNote),
-            buildLight("fill", "填充光", fillStatus, fillCmd, fillNote),
-            buildLight("rim", "轮廓光", rimStatus, rimCmd, rimNote)
-        ).sortedByDescending { it.sortWeight }
+        val lightItems = buildList {
+            add(buildLight("key", "主光", keyStatus, keyCmd, keyNote))
+            add(buildLight("fill", "填充光", fillStatus, fillCmd, fillNote))
+            if (!ignoreRim) add(buildLight("rim", "轮廓光", rimStatus, rimCmd, rimNote))
+        }.sortedByDescending { it.sortWeight }
 
         allActions.addAll(lightItems)
         val actionsArr = JSONArray()
@@ -562,7 +578,7 @@ object LightingSolver {
         }
         val expKeyI = iKeyAmb * kAmb + expFillI + expKeyLI
         val expRimLI = when (rimStatus) {
-            "overfill" -> 0.0
+            "overfill", "ignored" -> 0.0
             "weak" -> max(0.0, iRim) * kFlash
             else -> max(0.0, iRim) * kFlash * toIntensity(if (abs(rimCmd) < 0.15) 0.0 else rimCmd)
         }
@@ -623,6 +639,7 @@ object LightingSolver {
                     .put("rim_ev", roundN(evRimTot, 2))
                     .put("rim_lift_ev", roundN(evRimLiftNow, 2))
                     .put("rim_mode", rimMode)
+                    .put("rim_ignored", ignoreRim)
                     .put("rim_target", roundN(rimTargetDisp, 2))
                     .put("rim_diff", roundN((if (rimMode == "relative_lift") evRimLiftNow else evRimTot) - rimTargetDisp, 2))
                     .put("face_contrast", roundN(faceContrastNow, 2))

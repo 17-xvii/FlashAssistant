@@ -1,7 +1,7 @@
 [project]
 name = "flash-assistant"
-version = "1.1.1"
-description = "FlashAssistant - 漫展无 HSS 离机闪智能调光助手（v1.1.1 纯离线安卓 APK + 桌面版原型）"
+version = "1.2.0"
+description = "FlashAssistant - 漫展无 HSS 离机闪智能调光助手（v1.2.0 算法与引导升级原型）"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi",

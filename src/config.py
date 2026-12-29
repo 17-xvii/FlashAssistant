@@ -51,7 +51,7 @@ class TargetsEV(BaseModel):
     face_key_target: float = 1.4
     face_contrast_ratio: float = 1.4
     rim_mode: Literal["relative_lift", "absolute_ev"] = "relative_lift"
-    rim_side: Literal["auto_opposite", "left", "right"] = "auto_opposite"
+    rim_side: Literal["same_as_key", "auto_opposite", "left", "right"] = "auto_opposite"
     rim_lift_target_ev: float = 1.1
     rim_ceiling_ev: float = 1.2
     rim_target_abs: float = 0.5
@@ -97,7 +97,8 @@ _KNOWN_FIELD_META: dict[str, dict[str, Any]] = {
         "label": "轮廓光单边方向",
         "type": "segmented",
         "options": [
-            {"value": "auto_opposite", "label": "自动背光侧"},
+            {"value": "same_as_key", "label": "与主光同侧"},
+            {"value": "auto_opposite", "label": "背光侧"},
             {"value": "left", "label": "左侧"},
             {"value": "right", "label": "右侧"},
         ],

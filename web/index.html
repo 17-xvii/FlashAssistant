@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>FlashAssistant v1.1.1</title>
+  <title>FlashAssistant v1.2.0</title>
   <link rel="icon" href="favicon.ico" type="image/x-icon">
-  <link rel="stylesheet" href="tokens.css?v=1.1.1">
-  <link rel="stylesheet" href="layout.css?v=1.1.1">
-  <link rel="stylesheet" href="components.css?v=1.1.1">
+  <link rel="stylesheet" href="tokens.css?v=1.2.0">
+  <link rel="stylesheet" href="layout.css?v=1.2.0">
+  <link rel="stylesheet" href="components.css?v=1.2.0">
 </head>
 <body>
   <!-- 顶栏 -->
@@ -38,7 +38,7 @@
         </div>
 
         <div id="stage-notice-bar" class="alert-bar level-warn">
-          <span id="stage-label" class="alert-title">v1.1.1 原型 · 预设待实拍定型</span>
+          <span id="stage-label" class="alert-title">v1.2.0 原型 · 算法与引导升级</span>
           <span id="stage-notice-text">当前仅负责前期拍摄引导与调光，预设可在右上角随时修改。</span>
         </div>
 
@@ -135,7 +135,7 @@
             <img id="overlay-img" class="overlay-img" alt="四区域采样校验图">
             <div class="overlay-foot">
               <button id="overlay-toggle-zoom" class="link-btn" type="button">放大看面部</button>
-              <button id="btn-manual-roi" class="link-btn" type="button">采样不对？(v2)</button>
+              <button id="btn-manual-roi" class="link-btn" type="button">采样不对？手动框定</button>
             </div>
           </div>
           <div id="exif-strip" class="exif-strip mono hidden"></div>
@@ -162,7 +162,10 @@
           </div>
 
           <div id="meter-section">
-            <div class="section-label"><span>当前实测</span></div>
+            <div class="section-label">
+              <span>当前实测</span>
+              <button id="btn-toggle-ignore-rim" class="pill-toggle" type="button" aria-pressed="false">暂忽略轮廓光</button>
+            </div>
             <div id="meter-grid" class="meter-grid"></div>
             <div class="ratio-card">
               <div class="ratio-head">
@@ -277,10 +280,11 @@
 
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script src="icons.js?v=1.1.1"></script>
-  <script src="bridge.js?v=1.1.1"></script>
-  <script src="preset-editor.js?v=1.1.1"></script>
-  <script src="wizard.js?v=1.1.1"></script>
-  <script src="app.js?v=1.1.1"></script>
+  <script src="icons.js?v=1.2.0"></script>
+  <script src="bridge.js?v=1.2.0"></script>
+  <script src="preset-editor.js?v=1.2.0"></script>
+  <script src="roi-editor.js?v=1.2.0"></script>
+  <script src="wizard.js?v=1.2.0"></script>
+  <script src="app.js?v=1.2.0"></script>
 </body>
 </html>

@@ -94,6 +94,12 @@ object SandboxScenarios {
         return (s.coerceIn(0.0, 1.0) * 255.0).roundToInt()
     }
 
+    fun defaultRois(): JSONObject = JSONObject()
+        .put("bg", JSONObject().put("x", 0.50).put("y", 0.11).put("r", 0.10))
+        .put("key", JSONObject().put("x", 0.43).put("y", 0.37).put("r", 0.05))
+        .put("shadow", JSONObject().put("x", 0.57).put("y", 0.37).put("r", 0.05))
+        .put("rim", JSONObject().put("x", 0.72).put("y", 0.30).put("r", 0.055))
+
     fun renderPreview(m: LightingSolver.MeasurementInput): String {
         val w = 640; val h = 820
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)

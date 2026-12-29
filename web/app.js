@@ -18,6 +18,7 @@
     prevMeasured: null, // 上一轮实测值，用于验收收敛对比
     expectVerify: false,
     measurementId: null,
+    ignoreRim: false,
     checkedActions: new Set(),
     showFaceZoom: false,
     wakeLock: null,
@@ -262,14 +263,38 @@
     }
   }
 
+  function effectivePresetForSolve() {
+    if (!state.currentPreset) return null;
+    const clone = JSON.parse(JSON.stringify(state.currentPreset));
+    // 向导粗调记录的三灯功率自动补齐本次会话换算（不标 dirty、不污染磁盘 JSON）
+    if (window.ShootingWizard && typeof window.ShootingWizard.getPowers === "function") {
+      const wp = window.ShootingWizard.getPowers();
+      clone.flash_current_powers = clone.flash_current_powers || {};
+      if (!clone.flash_current_powers.key && wp.key) clone.flash_current_powers.key = wp.key;
+      if (!clone.flash_current_powers.fill && wp.fill) clone.flash_current_powers.fill = wp.fill;
+      if (!clone.flash_current_powers.rim && wp.rim) clone.flash_current_powers.rim = wp.rim;
+      return clone;
+    }
+    return state.currentPreset;
+  }
+
+  function buildSolvePayload(extra = {}) {
+    const p = effectivePresetForSolve();
+    const body = { ignore_rim: Boolean(state.ignoreRim), ...(extra || {}) };
+    if (state.dirty || (window.ShootingWizard && window.ShootingWizard.hasPowers && window.ShootingWizard.hasPowers())) {
+      body.preset_override = p;
+    } else {
+      body.preset_name = state.currentPresetName;
+    }
+    return body;
+  }
+
   async function runSandboxScenario(scenarioId) {
     setView("analyzing");
     const steps = ["读取沙盒参数", "四路线性解耦", "离散机身优化", "实际倍率回代", "生成诊断清单"];
     renderSteps(steps, 0);
     await tickSteps(steps.length, 80);
-    const body = state.dirty
-      ? { preset_override: state.currentPreset }
-      : { preset_name: state.currentPresetName };
+    const body = buildSolvePayload();
     try {
       const data = await B.runSandbox(scenarioId, body);
       renderResult(data);
@@ -412,10 +437,10 @@
 
     try {
       const req = isAnd
-        ? B.analyzeSelectedNative(state.currentPresetName, state.swapPair)
+        ? B.analyzeSelectedNative(state.currentPresetName, state.swapPair, state.ignoreRim, effectivePresetForSolve())
         : (count === 1
             ? B.analyzeSingleWeb(state.files[0], state.currentPresetName)
-            : B.analyzePairWeb(state.files[0], state.files[1], state.currentPresetName, state.swapPair));
+            : B.analyzePairWeb(state.files[0], state.files[1], state.currentPresetName, state.swapPair, state.ignoreRim));
       await tickSteps(2, 160);
       const data = await req;
       await tickSteps(steps.length, 60);
@@ -427,13 +452,25 @@
 
   async function recalculateNow(useOverride = false) {
     if (!state.measurementId) return;
-    const payload = { measurement_id: state.measurementId };
-    if (useOverride || state.dirty) payload.preset_override = state.currentPreset;
+    const payload = {
+      measurement_id: state.measurementId,
+      ignore_rim: Boolean(state.ignoreRim),
+    };
+    const hasWizPow = window.ShootingWizard && window.ShootingWizard.hasPowers && window.ShootingWizard.hasPowers();
+    if (useOverride || state.dirty || hasWizPow) payload.preset_override = effectivePresetForSolve();
     else payload.preset_name = state.currentPresetName;
     try {
       const data = await B.recalculate(payload);
       renderResult(data, true);
     } catch (_) {}
+  }
+
+  function syncIgnoreRimBtn() {
+    const btn = el("btn-toggle-ignore-rim");
+    if (!btn) return;
+    btn.classList.toggle("active", Boolean(state.ignoreRim));
+    btn.setAttribute("aria-pressed", state.ignoreRim ? "true" : "false");
+    btn.textContent = state.ignoreRim ? "已暂忽略轮廓光" : "暂忽略轮廓光";
   }
 
   // ==================== 渲染结果页 ====================
@@ -446,6 +483,10 @@
 
     state.lastResult = res;
     state.measurementId = res.measurement_id || state.measurementId;
+    if (res.measured && typeof res.measured.rim_ignored === "boolean") {
+      state.ignoreRim = res.measured.rim_ignored;
+    }
+    syncIgnoreRimBtn();
     if (!preserveChecked) state.checkedActions.clear();
     state.showFaceZoom = false;
 
@@ -507,11 +548,12 @@
       ];
       for (const it of items) {
         const cell = document.createElement("div");
-        cell.className = "meter-cell";
+        const rimIgnored = it.cls === "sw-rim" && m.rim_ignored;
+        cell.className = "meter-cell" + (rimIgnored ? " is-ignored" : "");
         cell.innerHTML = `
           <div class="meter-head"><span class="roi-swatch ${it.cls}"></span>${it.name}</div>
-          <div class="meter-val mono">${fmtEV(it.val)}</div>
-          <div class="meter-diff mono ${sevClass(it.diff)}">目标 ${fmtEV(it.target)} · 偏差 ${fmtEV(it.diff)}</div>
+          <div class="meter-val mono">${rimIgnored ? "忽略" : fmtEV(it.val)}</div>
+          <div class="meter-diff mono ${rimIgnored ? "" : sevClass(it.diff)}">${rimIgnored ? "本轮暂不参与测算" : `目标 ${fmtEV(it.target)} · 偏差 ${fmtEV(it.diff)}`}</div>
         `;
         grid.appendChild(cell);
       }
@@ -536,12 +578,14 @@
       const isChecked = state.checkedActions.has(act.id);
       card.className = "action-card" + (act.is_keep ? " is-keep" : "") + (isChecked ? " is-checked" : "");
       const valCls = act.severity === "urgent" ? "sev-urgent" : act.severity === "recommend" ? "sev-recommend" : act.severity === "minor" ? "sev-minor" : "";
+      const subLine = [act.sub, act.power_hint].filter(Boolean).join(" · ");
       card.innerHTML = `
         <span class="action-num mono">${isChecked ? I.check() : act.order}</span>
         <div class="action-body">
           <div class="action-who">${act.label}</div>
           <div class="action-big mono ${act.kind === "light" && !act.is_keep ? valCls : ""}">${act.display}</div>
-          ${act.sub || act.power_hint ? `<div class="action-sub mono">${[act.sub, act.power_hint].filter(Boolean).join(" · ")}</div>` : ""}
+          ${subLine ? `<div class="action-sub mono">${subLine}</div>` : ""}
+          ${act.distance_hint ? `<div class="action-dist">${act.distance_hint}</div>` : ""}
         </div>
         <span class="sev-tag tag-${act.severity}">${act.severity_label}</span>
       `;
@@ -706,8 +750,39 @@
     };
     el("overlay-img").addEventListener("click", toggleZoom);
     el("overlay-toggle-zoom").addEventListener("click", toggleZoom);
+    el("btn-toggle-ignore-rim").addEventListener("click", async () => {
+      state.ignoreRim = !state.ignoreRim;
+      syncIgnoreRimBtn();
+      await recalculateNow(false);
+    });
+
     el("btn-manual-roi").addEventListener("click", () => {
-      showToast("手动拖拽 4 个采样圆点已规划至 v2，遇到特殊头饰暂继承上次参数");
+      if (!state.lastResult || !state.measurementId || !window.RoiEditor) {
+        showToast("当前没有可编辑的图像结果");
+        return;
+      }
+      const imgUrl = state.lastResult.clean_preview_image || state.lastResult.overlay_image;
+      if (!imgUrl) {
+        showToast("缺少可供框定的底图");
+        return;
+      }
+      window.RoiEditor.open({
+        imageUrl: imgUrl,
+        rois: state.lastResult.rois,
+        onConfirm: async (newRois) => {
+          try {
+            const payload = buildSolvePayload({
+              measurement_id: state.measurementId,
+              rois: newRois,
+            });
+            const data = await B.recalculateManualRoi(payload);
+            renderResult(data, false);
+            showToast("已按手动框定区域重新测算");
+          } catch (e) {
+            showToast(e.message || "手动重算失败");
+          }
+        },
+      });
     });
   }
 
@@ -739,9 +814,13 @@
         container: el("view-wizard"),
         bottomBar: el("bar-wizard"),
         getPreset: () => state.currentPreset,
-        onGoImport: (fromFinish) => {
+        onGoImport: (fromFinish, meta) => {
+          if (meta && typeof meta.ignoreRim === "boolean") {
+            state.ignoreRim = meta.ignoreRim;
+            syncIgnoreRimBtn();
+          }
           setView("import");
-          if (fromFinish) showToast("粗调参数已记录，请选入两连拍原图精调");
+          if (fromFinish) showToast("粗调参数与功率已带入，请选入两连拍原图精调");
         },
         onToast: showToast,
       });

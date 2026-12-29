@@ -54,10 +54,18 @@ class MainActivity : AppCompatActivity() {
 
     private data class CachedMeasurement(
         val kind: String,
-        val pairMeas: LightingSolver.MeasurementInput? = null,
-        val singleData: JSONObject? = null,
-        val overlayUrl: String = "",
-        val zoomUrl: String = ""
+        val isSandbox: Boolean = false,
+        var pairMeas: LightingSolver.MeasurementInput? = null,
+        var singleData: JSONObject? = null,
+        var overlayUrl: String = "",
+        var zoomUrl: String = "",
+        val cleanPreviewUrl: String = "",
+        var rois: JSONObject? = null,
+        val shiftDx: Int = 0,
+        val shiftDy: Int = 0,
+        var decodedShot1: com.flashassistant.core.DecodedImage? = null,
+        var decodedShot2: com.flashassistant.core.DecodedImage? = null,
+        var decodedSingle: com.flashassistant.core.DecodedImage? = null
     )
 
     companion object {
@@ -123,6 +131,15 @@ class MainActivity : AppCompatActivity() {
                 measurementCache.remove(oldest)
             }
             measurementCache[id] = m
+            // 手机内存控制：仅保留最近 2 组解码图供手动框定毫秒重算
+            val decodedKeys = measurementCache.entries.filter { it.value.decodedShot2 != null || it.value.decodedSingle != null }.map { it.key }
+            var idx = 0
+            while (decodedKeys.size - idx > 2) {
+                val old = measurementCache[decodedKeys[idx++]]
+                old?.decodedShot1 = null
+                old?.decodedShot2 = null
+                old?.decodedSingle = null
+            }
         }
     }
 
@@ -162,9 +179,9 @@ class MainActivity : AppCompatActivity() {
                             reqId,
                             JSONObject()
                                 .put("app_name", "FlashAssistant")
-                                .put("version", "1.1.1")
-                                .put("stage_label", "v1.1.1 原型 · 预设待实拍定型")
-                                .put("stage_notice", "纯离线安卓原型（LibRaw + MediaPipe），当前仅做前期拍摄引导；预设可在右上角随时修改。")
+                                .put("version", "1.2.0")
+                                .put("stage_label", "v1.2.0 原型 · 算法与引导升级")
+                                .put("stage_notice", "纯离线安卓原型（LibRaw + MediaPipe），支持手动 4 区框定、暂忽略轮廓光与低长调预设。")
                                 .put("usable", false)
                                 .put("lan_url", "纯离线本机运行")
                         )
@@ -196,17 +213,20 @@ class MainActivity : AppCompatActivity() {
                         "listSandbox" -> resolveCallback(reqId, SandboxScenarios.list())
                         "runSandbox" -> {
                             val sid = payload.getString("scenario_id")
+                            val ignoreRim = payload.optBoolean("ignore_rim", false)
                             val preset = if (payload.has("preset_override") && !payload.isNull("preset_override")) {
                                 payload.getJSONObject("preset_override")
                             } else {
                                 presetMgr.loadRaw(payload.optString("preset_name", PresetManager.DEFAULT_PRESET_NAME))
                             }
                             val meas = SandboxScenarios.getMeasurement(sid)
-                            val res = LightingSolver.solve(meas, preset)
+                            val res = LightingSolver.solve(meas, preset, ignoreRim)
                             val preview = SandboxScenarios.renderPreview(meas)
+                            val rois = SandboxScenarios.defaultRois()
                             val mid = "sbx_${UUID.randomUUID().toString().take(8)}"
-                            cachePut(mid, CachedMeasurement("pair", pairMeas = meas, overlayUrl = preview, zoomUrl = preview))
-                            res.put("measurement_id", mid).put("overlay_image", preview).put("face_zoom_image", preview).put("mode", "sandbox")
+                            cachePut(mid, CachedMeasurement("pair", isSandbox = true, pairMeas = meas, overlayUrl = preview, zoomUrl = preview, cleanPreviewUrl = preview, rois = rois))
+                            res.put("measurement_id", mid).put("overlay_image", preview).put("face_zoom_image", preview)
+                                .put("clean_preview_image", preview).put("rois", rois).put("mode", "sandbox")
                             resolveCallback(reqId, res)
                         }
                         "pickImages" -> {
@@ -235,17 +255,28 @@ class MainActivity : AppCompatActivity() {
                         "analyzeSelected" -> {
                             val presetName = payload.optString("preset_name", PresetManager.DEFAULT_PRESET_NAME)
                             val swap = payload.optBoolean("swap", false)
-                            val preset = presetMgr.loadRaw(presetName)
+                            val ignoreRim = payload.optBoolean("ignore_rim", false)
+                            val preset = if (payload.has("preset_override") && !payload.isNull("preset_override")) {
+                                payload.getJSONObject("preset_override")
+                            } else presetMgr.loadRaw(presetName)
                             val rimSide = preset.optJSONObject("targets_ev")?.optString("rim_side", "auto_opposite") ?: "auto_opposite"
                             if (selectedFiles.isEmpty()) throw IllegalStateException("尚未选择任何照片")
                             if (selectedFiles.size == 1) {
                                 val (f, name) = selectedFiles[0]
                                 val img = Radiometry.decodeFile(f, name, presetMgr)
-                                val (sData, ovUrl, zUrl) = visionPipeline.extractSingle(img, rimSide)
-                                val res = LightingSolver.buildSingleResponse(sData, preset)
+                                val er = visionPipeline.extractSingle(img, rimSide)
+                                val res = LightingSolver.buildSingleResponse(er.data, preset)
                                 val mid = "sgl_${UUID.randomUUID().toString().take(8)}"
-                                cachePut(mid, CachedMeasurement("single", singleData = sData, overlayUrl = ovUrl, zoomUrl = zUrl))
-                                res.put("measurement_id", mid).put("overlay_image", ovUrl).put("face_zoom_image", zUrl)
+                                cachePut(
+                                    mid,
+                                    CachedMeasurement(
+                                        "single", singleData = er.data, overlayUrl = er.overlayUrl,
+                                        zoomUrl = er.zoomUrl, cleanPreviewUrl = er.cleanPreviewUrl,
+                                        rois = er.rois, decodedSingle = img
+                                    )
+                                )
+                                res.put("measurement_id", mid).put("overlay_image", er.overlayUrl).put("face_zoom_image", er.zoomUrl)
+                                    .put("clean_preview_image", er.cleanPreviewUrl).put("rois", er.rois)
                                 resolveCallback(reqId, res)
                             } else {
                                 val (f1, n1) = selectedFiles[0]
@@ -253,16 +284,26 @@ class MainActivity : AppCompatActivity() {
                                 val d1 = Radiometry.decodeFile(f1, n1, presetMgr)
                                 val d2 = Radiometry.decodeFile(f2, n2, presetMgr)
                                 val (s1, s2) = Radiometry.autoOrderPair(d1, d2, swap)
-                                val (meas, ovUrl, zUrl) = visionPipeline.extractPair(s1, s2, rimSide)
-                                val res = LightingSolver.solve(meas, preset)
+                                val pr = visionPipeline.extractPair(s1, s2, rimSide)
+                                val res = LightingSolver.solve(pr.measurement, preset, ignoreRim)
                                 val mid = "pair_${UUID.randomUUID().toString().take(8)}"
-                                cachePut(mid, CachedMeasurement("pair", pairMeas = meas, overlayUrl = ovUrl, zoomUrl = zUrl))
-                                res.put("measurement_id", mid).put("overlay_image", ovUrl).put("face_zoom_image", zUrl).put("mode", "pair")
+                                cachePut(
+                                    mid,
+                                    CachedMeasurement(
+                                        "pair", pairMeas = pr.measurement, overlayUrl = pr.overlayUrl,
+                                        zoomUrl = pr.zoomUrl, cleanPreviewUrl = pr.cleanPreviewUrl,
+                                        rois = pr.rois, shiftDx = pr.shiftDx, shiftDy = pr.shiftDy,
+                                        decodedShot1 = s1, decodedShot2 = s2
+                                    )
+                                )
+                                res.put("measurement_id", mid).put("overlay_image", pr.overlayUrl).put("face_zoom_image", pr.zoomUrl)
+                                    .put("clean_preview_image", pr.cleanPreviewUrl).put("rois", pr.rois).put("mode", "pair")
                                 resolveCallback(reqId, res)
                             }
                         }
                         "recalculate" -> {
                             val mid = payload.getString("measurement_id")
+                            val ignoreRim = payload.optBoolean("ignore_rim", false)
                             val cached = synchronized(measurementCache) { measurementCache[mid] }
                                 ?: throw IllegalStateException("测光缓存已失效，请重新选图")
                             val preset = if (payload.has("preset_override") && !payload.isNull("preset_override")) {
@@ -271,11 +312,56 @@ class MainActivity : AppCompatActivity() {
                                 presetMgr.loadRaw(payload.optString("preset_name", PresetManager.DEFAULT_PRESET_NAME))
                             }
                             val res = if (cached.kind == "single" && cached.singleData != null) {
-                                LightingSolver.buildSingleResponse(cached.singleData, preset)
+                                LightingSolver.buildSingleResponse(cached.singleData!!, preset)
                             } else {
-                                LightingSolver.solve(cached.pairMeas!!, preset).put("mode", "pair")
+                                LightingSolver.solve(cached.pairMeas!!, preset, ignoreRim).put("mode", if (cached.isSandbox) "sandbox" else "pair")
                             }
                             res.put("measurement_id", mid).put("overlay_image", cached.overlayUrl).put("face_zoom_image", cached.zoomUrl)
+                                .put("clean_preview_image", cached.cleanPreviewUrl.ifBlank { cached.overlayUrl })
+                                .put("rois", cached.rois ?: JSONObject.NULL)
+                            resolveCallback(reqId, res)
+                        }
+                        "recalculateManualRoi" -> {
+                            val mid = payload.getString("measurement_id")
+                            val rois = payload.getJSONObject("rois")
+                            val ignoreRim = payload.optBoolean("ignore_rim", false)
+                            val cached = synchronized(measurementCache) { measurementCache[mid] }
+                                ?: throw IllegalStateException("测光缓存已失效，请重新选图")
+                            val preset = if (payload.has("preset_override") && !payload.isNull("preset_override")) {
+                                payload.getJSONObject("preset_override")
+                            } else {
+                                presetMgr.loadRaw(payload.optString("preset_name", PresetManager.DEFAULT_PRESET_NAME))
+                            }
+                            val res = when {
+                                cached.isSandbox -> {
+                                    cached.rois = rois
+                                    LightingSolver.solve(cached.pairMeas!!, preset, ignoreRim).also { out ->
+                                        out.optJSONArray("warnings")?.put(
+                                            JSONObject().put("code", "MANUAL_ROI_SANDBOX_DEMO").put("level", "info")
+                                                .put("title", "沙盒演示模式")
+                                                .put("message", "已记录你的手动框定位置；导入真实 RAW 照片时将按 16-bit 线性像素精确重采样。")
+                                        )
+                                        out.put("mode", "sandbox")
+                                    }
+                                }
+                                cached.kind == "single" -> {
+                                    val img = cached.decodedSingle ?: throw IllegalStateException("原始解码缓存已回收，请重新选图")
+                                    val sr = visionPipeline.resampleSingleManual(img, rois, cached.singleData?.optString("key_side", "left") ?: "left")
+                                    cached.singleData = sr.data; cached.overlayUrl = sr.overlayUrl; cached.zoomUrl = sr.zoomUrl; cached.rois = rois
+                                    LightingSolver.buildSingleResponse(sr.data, preset)
+                                }
+                                else -> {
+                                    val s1 = cached.decodedShot1 ?: throw IllegalStateException("原始解码缓存已回收，请重新选图")
+                                    val s2 = cached.decodedShot2 ?: throw IllegalStateException("原始解码缓存已回收，请重新选图")
+                                    val oldM = cached.pairMeas!!
+                                    val pr = visionPipeline.resamplePairManual(s1, s2, rois, cached.shiftDx, cached.shiftDy, oldM.keySide, oldM.motionShiftRatio)
+                                    cached.pairMeas = pr.measurement; cached.overlayUrl = pr.overlayUrl; cached.zoomUrl = pr.zoomUrl; cached.rois = rois
+                                    LightingSolver.solve(pr.measurement, preset, ignoreRim).put("mode", "pair")
+                                }
+                            }
+                            res.put("measurement_id", mid).put("overlay_image", cached.overlayUrl).put("face_zoom_image", cached.zoomUrl)
+                                .put("clean_preview_image", cached.cleanPreviewUrl.ifBlank { cached.overlayUrl })
+                                .put("rois", cached.rois ?: JSONObject.NULL)
                             resolveCallback(reqId, res)
                         }
                         else -> resolveError(reqId, "未知方法: $method")
